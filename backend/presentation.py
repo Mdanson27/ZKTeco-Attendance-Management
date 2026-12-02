@@ -48,7 +48,7 @@ def scan(payload:Scan):
     code="0" if payload.direction=="in" else "1"
     body=f"{DEVICES[payload.device]}\t{stamp}\t{code}\t1\t0".encode()
     try:
-        result=transact(payload.device,ORG,"upload",body)
+        result=transact(payload.device,ORG,"upload",body,synthetic_only=True)
     except (psycopg.Error,KeyError):
         raise HTTPException(503,"Database unavailable")
     return {"acknowledgement":result,"mode":"synthetic"}
