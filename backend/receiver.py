@@ -31,7 +31,7 @@ def admission(request):
         raise HTTPException(403, "Device not authorized")
     return serial, str(UUID(item["organization_id"]))
 
-def transact(serial, organization, action, body=b""):
+def transact(serial, organization, action, body=b"", synthetic_only=False):
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT set_config('app.organization_id', %s, true)", (organization,))
@@ -40,7 +40,7 @@ def transact(serial, organization, action, body=b""):
             device = cur.fetchone()
             if not device:
                 raise HTTPException(403, "Device not authorized")
-            if not device["test_only"] and os.getenv("ADMS_ENABLE_LIVE") != "true":
+            if not device["test_only"] and (synthetic_only or os.getenv("ADMS_ENABLE_LIVE") != "true"):
                 raise HTTPException(403, "Live hardware disabled")
             if action == "upload":
                 try:
@@ -118,3 +118,7 @@ app.include_router(dashboard_router)
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 app.mount("/workspace", StaticFiles(directory=Path(__file__).parent/"workspace",html=True),name="workspace")
+
+from .presentation import router as presentation_router
+app.include_router(presentation_router)
+app.mount("/presentation", StaticFiles(directory=Path(__file__).parent/"presentation_ui",html=True),name="presentation")
