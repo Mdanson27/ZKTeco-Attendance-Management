@@ -52,3 +52,43 @@ def scan(payload:Scan):
     except (psycopg.Error,KeyError):
         raise HTTPException(503,"Database unavailable")
     return {"acknowledgement":result,"mode":"synthetic"}
+
+
+# Physical pilot observations contain counts only, never personnel data.
+from pydantic import Field
+
+class PilotObservation(BaseModel):
+    serial_number: Literal["CQQC233762449"]
+    registered_users: int = Field(ge=0, le=5000, strict=True)
+    stored_punches: int = Field(ge=0, le=100000, strict=True)
+
+@router.post("/physical",dependencies=[Depends(authorize)])
+def report_physical(payload:PilotObservation):
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"],row_factory=dict_row,connect_timeout=8) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""INSERT INTO attendance.pilot_device_observation
+                    (singleton,serial_number,registered_users,stored_punches,previous_punches,observed_at)
+                    VALUES (true,%s,%s,%s,NULL,now())
+                    ON CONFLICT (singleton) DO UPDATE SET
+                    registered_users=EXCLUDED.registered_users,
+                    previous_punches=CASE WHEN EXCLUDED.stored_punches<>pilot_device_observation.stored_punches THEN pilot_device_observation.stored_punches ELSE pilot_device_observation.previous_punches END,
+                    last_change_at=CASE WHEN EXCLUDED.stored_punches<>pilot_device_observation.stored_punches THEN now() ELSE pilot_device_observation.last_change_at END,
+                    stored_punches=EXCLUDED.stored_punches, observed_at=now()
+                    RETURNING stored_punches,previous_punches,observed_at""",(payload.serial_number,payload.registered_users,payload.stored_punches))
+                result=cur.fetchone()
+        return {"source":"operator_bridge","observation":result}
+    except (psycopg.Error,KeyError):
+        raise HTTPException(503,"Observation database unavailable")
+
+@router.get("/physical",dependencies=[Depends(authorize)])
+def read_physical():
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"],row_factory=dict_row,connect_timeout=8) as conn:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT serial_number,registered_users,stored_punches,previous_punches,observed_at,last_change_at,
+                    EXTRACT(EPOCH FROM now()-observed_at) AS age_seconds
+                    FROM attendance.pilot_device_observation WHERE singleton=true""")
+                return {"source":"operator_bridge","observation":cur.fetchone()}
+    except (psycopg.Error,KeyError):
+        raise HTTPException(503,"Observation database unavailable")
