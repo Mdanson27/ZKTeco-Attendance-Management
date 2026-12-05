@@ -6,3 +6,5 @@ __pycache__/
 _check.js
 .env
 .venv/
+
+frontend/node_modules/
