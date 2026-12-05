@@ -32,6 +32,8 @@ async def subject(authorization: str=Header(default="")):
         expires=datetime.fromisoformat(session["expiresAt"].replace("Z","+00:00"))
         if expires<=datetime.now(timezone.utc):
             raise HTTPException(401,"Session expired")
+        if str(user.get("email","")).lower() != "automindsafrica@gmail.com":
+            raise HTTPException(403,"Workspace access denied")
         return str(user["id"])
     except (httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError):
         raise HTTPException(503,"Authentication unavailable")

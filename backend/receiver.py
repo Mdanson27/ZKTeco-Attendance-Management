@@ -122,3 +122,6 @@ app.mount("/workspace", StaticFiles(directory=Path(__file__).parent/"workspace",
 from .presentation import router as presentation_router
 app.include_router(presentation_router)
 app.mount("/presentation", StaticFiles(directory=Path(__file__).parent/"presentation_ui",html=True),name="presentation")
+
+from .gaz import router as gaz_router
+app.include_router(gaz_router)
