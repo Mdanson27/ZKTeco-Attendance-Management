@@ -1,5 +1,5 @@
 const UPSTREAM = "https://zkteco-attendance-management-production.up.railway.app";
-const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp","/workspace/compliance.js","/workspace/hod.html","/workspace/hod.js"]);
+const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp","/workspace/compliance.js","/workspace/hod.html","/workspace/hod","/workspace/hod.js"]);
 const API = /^\/api\/gaz\/(?:config|session|catalog|analytics|attendance|roster|timesheets|audit|exceptions|branches|departments|employees(?:\/[0-9a-fA-F-]{36})?|shifts|assignments|mappings|reports\/(?:csv|pdf))$/;
 const COMPLIANCE_GET = /^\/api\/gaz\/compliance(?:\/hod)?$/;
 const COMPLIANCE_POST = /^\/api\/gaz\/compliance\/(?:refresh|contact|hod-grant|hod-revoke|approve|(?:hod\/)?review\/[0-9a-fA-F-]{36}\/(?:late|absence)|(?:cancel|send)\/[0-9a-fA-F-]{36})$/;
@@ -8,7 +8,8 @@ function error(status,detail){return new Response(JSON.stringify({detail}),{stat
 export default {async fetch(request,env){
  const url=new URL(request.url),p=url.pathname,method=request.method;
  if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
- if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/"))h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
+ if(p==="/workspace/hod.html"&&["GET","HEAD"].includes(method))return new Response(null,{status:308,headers:secure({Location:"/workspace/hod"})});
+ if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/")||p==="/workspace/hod")h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
  const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p);
  if(!API.test(p)&&!complianceGet&&!compliancePost)return error(404,"Not found");
  if((complianceGet&&method!=="GET")||(compliancePost&&method!=="POST"))return error(405,"Method not allowed");

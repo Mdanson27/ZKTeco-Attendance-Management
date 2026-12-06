@@ -24,7 +24,7 @@ async function load(){
  wrap.append(t);$("records").append(wrap);
  }catch(e){$("status").textContent=e.message;$("signin").hidden=false;$("signout").hidden=false}
 }
-$("signin").onclick=async()=>{try{await auth.signIn.social({provider:"google",callbackURL:location.origin+"/workspace/hod.html"})}catch(e){$("status").textContent=e.message}};
+$("signin").onclick=async()=>{try{await auth.signIn.social({provider:"google",callbackURL:location.origin+"/workspace/hod"})}catch(e){$("status").textContent=e.message}};
 $("signout").onclick=async()=>{try{await auth.signOut()}finally{location.reload()}};
 $("refresh").onclick=load;
 (async()=>{try{const r=await fetch("/api/gaz/config",{cache:"no-store"}),c=await r.json();if(!c.authUrl)throw Error("Authentication not configured");auth=window.createGazAuth(c.authUrl);$("signin").disabled=false;if((await auth.getSession())?.data?.user)await load()}catch(e){$("status").textContent=e.message}})();
