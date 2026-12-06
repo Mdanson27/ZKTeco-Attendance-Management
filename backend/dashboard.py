@@ -4,6 +4,10 @@ import csv
 import io
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
+import asyncio
+import jwt
+from functools import lru_cache
+from urllib.parse import urlsplit
 import httpx
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
@@ -13,30 +17,38 @@ from .employee_management import list_employees
 
 router=APIRouter(prefix="/api/workspace")
 
+@lru_cache(maxsize=4)
+def signing_keys(url):
+    return jwt.PyJWKClient(url+"/.well-known/jwks.json",timeout=8,lifespan=300)
+
 async def subject(authorization: str=Header(default="")):
     if not authorization.startswith("Bearer ") or len(authorization)>8192:
         raise HTTPException(401,"Sign in required")
-    url=os.environ.get("NEON_AUTH_URL")
-    if not url:
+    token=authorization[7:]
+    if token.count(".") != 2:
+        raise HTTPException(401,"Invalid session token")
+    url=os.environ.get("NEON_AUTH_URL","").rstrip("/")
+    parsed=urlsplit(url)
+    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise HTTPException(503,"Authentication not configured")
+    issuer=parsed.scheme+"://"+parsed.netloc
     try:
-        async with httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
-            response=await client.get(url.rstrip("/")+"/get-session",headers={"Authorization":authorization})
-        if response.status_code!=200:
-            raise HTTPException(401,"Invalid session")
-        data=response.json()
-        user=data.get("user") or {}
-        session=data.get("session") or {}
-        if not user.get("id") or str(session.get("userId"))!=str(user["id"]) or user.get("emailVerified") is not True:
-            raise HTTPException(401,"Verified session required")
-        expires=datetime.fromisoformat(session["expiresAt"].replace("Z","+00:00"))
-        if expires<=datetime.now(timezone.utc):
-            raise HTTPException(401,"Session expired")
-        if str(user.get("email","")).lower() != "automindsafrica@gmail.com":
-            raise HTTPException(403,"Workspace access denied")
-        return str(user["id"])
-    except (httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError):
-        raise HTTPException(503,"Authentication unavailable")
+        key=await asyncio.to_thread(signing_keys(url).get_signing_key_from_jwt,token)
+        claims=jwt.decode(token,key.key,algorithms=["EdDSA"],issuer=issuer,
+            audience=[issuer,url],options={"require":["exp","iat","iss","aud","sub"]},leeway=10)
+    except jwt.PyJWKClientConnectionError:
+        raise HTTPException(503,"Authentication signing keys unavailable")
+    except (jwt.PyJWTError,ValueError,TypeError):
+        raise HTTPException(401,"Invalid or expired session")
+    if claims.get("emailVerified") is not True or claims.get("banned") is True:
+        raise HTTPException(401,"Verified session required")
+    if str(claims.get("email","")).lower()!="automindsafrica@gmail.com":
+        raise HTTPException(403,"Workspace access denied")
+    try:
+        return str(UUID(claims["sub"]))
+    except (ValueError,TypeError,AttributeError):
+        raise HTTPException(401,"Invalid session identity")
+
 
 def safe_call(fn,*args):
     try:
