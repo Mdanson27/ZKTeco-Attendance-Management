@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from .gaz import TZ, safe
 from .gaz_auth import GAZ_ORG, gaz_subject
 from .compliance import audit, reconcile, hr, hod, identity, incident_rows, groups, contacts
+from .monthly_delivery import send_monthly, delivery_enabled
 
 router=APIRouter(prefix="/api/gaz/compliance")
 log=logging.getLogger(__name__)
@@ -62,6 +63,10 @@ async def loop(stop):
             # Avoid leaking records, credentials or employee details in logs.
             log.error("GAZ compliance scheduled scan failed (%s); will retry",type(exc).__name__)
         try:
+            await asyncio.to_thread(send_monthly)
+        except Exception as exc:
+            log.error("GAZ monthly report job failed (%s)",type(exc).__name__)
+        try:
             await asyncio.wait_for(stop.wait(),timeout=POLL_SECONDS)
         except asyncio.TimeoutError:
             pass
@@ -69,7 +74,7 @@ async def loop(stop):
 @asynccontextmanager
 async def lifespan(app):
     stop=asyncio.Event()
-    task=asyncio.create_task(loop(stop)) if enabled() else None
+    task=asyncio.create_task(loop(stop)) if enabled() or delivery_enabled() else None
     try:
         yield
     finally:

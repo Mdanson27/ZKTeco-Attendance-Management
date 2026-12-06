@@ -135,3 +135,6 @@ app.include_router(automation_router)
 
 from .onboarding import router as onboarding_router
 app.include_router(onboarding_router)
+
+from .monthly_delivery import router as monthly_report_router
+app.include_router(monthly_report_router)
