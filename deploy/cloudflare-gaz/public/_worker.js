@@ -8,7 +8,7 @@ function error(status,detail){return new Response(JSON.stringify({detail}),{stat
 export default {async fetch(request,env){
  const url=new URL(request.url),p=url.pathname,method=request.method;
  if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
- if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);return new Response(res.body,{status:res.status,headers:secure(res.headers)})}
+ if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/"))h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
  const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p);
  if(!API.test(p)&&!complianceGet&&!compliancePost)return error(404,"Not found");
  if((complianceGet&&method!=="GET")||(compliancePost&&method!=="POST"))return error(405,"Method not allowed");
