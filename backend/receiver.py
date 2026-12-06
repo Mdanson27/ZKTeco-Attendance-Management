@@ -132,3 +132,6 @@ app.include_router(compliance_router)
 
 from .compliance_automation import router as automation_router
 app.include_router(automation_router)
+
+from .onboarding import router as onboarding_router
+app.include_router(onboarding_router)
