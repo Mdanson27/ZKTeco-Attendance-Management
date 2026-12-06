@@ -27,4 +27,9 @@ assert.equal((await run('/api/gaz/compliance/approve',{method:'POST',headers:{Or
 assert.equal((await run('/workspace/app.js')).headers.get('content-type'),'application/javascript; charset=utf-8');
 assert.equal((await run('/workspace/')).headers.get('content-type'),'text/html; charset=utf-8');
 assert.equal((await run('/workspace/styles.css')).headers.get('content-type'),'text/css; charset=utf-8');
-console.log('24 gateway checks passed');
+assert.equal((await run('/api/gaz/compliance/notifications')).status,401);
+assert.equal((await run('/api/gaz/compliance/hod/notifications')).status,401);
+assert.equal((await run('/api/gaz/compliance/notifications',{headers:{Authorization:'Bearer test-token'}})).status,200);
+assert.equal((await run('/api/gaz/compliance/hod/notifications',{headers:{Authorization:'Bearer test-token'}})).status,200);
+assert.equal((await run('/api/gaz/compliance/notifications',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,405);
+console.log('29 gateway checks passed');

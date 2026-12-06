@@ -1,6 +1,6 @@
 """Attendance compliance: candidate detection, scoped review and explicit HR dispatch."""
 import os, re, smtplib, ssl
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from uuid import UUID
@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from .gaz import safe, timesheet_data, TZ
 from .gaz_auth import GAZ_ORG, gaz_subject
+from .attendance_processing import shift_window
 from .dashboard import verified_identity
 from .device_management import device_session
 
@@ -28,6 +29,10 @@ def threshold(kind):
 def candidates(rows, now):
     for r in rows:
         if r["work_date"]>=now.astimezone(TZ).date(): continue
+        if r.get("starts_at") is not None and r.get("ends_at") is not None:
+            _,end=shift_window(r["work_date"],r["starts_at"],r["ends_at"],"Africa/Kampala")
+            if now<end: continue
+        if r["status"] in ("scheduled","awaiting_punch","in_progress"): continue
         if r["late_seconds"] and r["late_seconds"]>0:
             yield r,"late",f'Observed arrival {r["first_in"].astimezone(TZ):%H:%M}; {r["late_seconds"]//60} minutes after shift start. Verify punch accuracy.'
         elif r["status"]=="coverage_unverified":
@@ -76,32 +81,37 @@ class Approval(BaseModel):
     kind:str
     assignment_ids:list[UUID]=Field(min_length=1,max_length=30)
 
+def reconcile(cur,org,actor,start,end,now):
+    # Both manual and scheduled refreshes hold the same tenant lock before reading.
+    rows=timesheet_data(actor,start,end,session_factory=lambda:nullcontext((cur,org,{})))
+    found=list(candidates(rows,now))
+    for r,kind,evidence in found:
+        cur.execute("""INSERT INTO attendance.compliance_incidents(organization_id,assignment_id,employee_id,work_date,kind,evidence)
+        VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(organization_id,assignment_id,kind) DO NOTHING""",
+        (org,r["id"],r["employee_id"],r["work_date"],kind,evidence))
+    # Withdraw candidates no longer supported, unless already attached to an approved warning.
+    current={(str(r["id"]),k):ev for r,k,ev in found}
+    cur.execute("""SELECT i.assignment_id,i.kind,i.evidence,i.status FROM attendance.compliance_incidents i
+        WHERE i.organization_id=%s AND i.work_date BETWEEN %s AND %s AND NOT EXISTS
+        (SELECT 1 FROM attendance.compliance_warning_items w WHERE (w.organization_id,w.assignment_id,w.kind)=(i.organization_id,i.assignment_id,i.kind))""",(org,start,end))
+    for i in cur.fetchall():
+        ev=current.get((str(i["assignment_id"]),i["kind"]))
+        if ev is None or ev!=i["evidence"] or i["status"]=="withdrawn":
+            cur.execute("""UPDATE attendance.compliance_incidents SET status=%s,evidence=COALESCE(%s,evidence),reason=NULL,reviewed_by=NULL,reviewed_at=NULL
+            WHERE organization_id=%s AND assignment_id=%s AND kind=%s""",
+            ("pending" if ev else "withdrawn",ev,org,i["assignment_id"],i["kind"]))
+    audit(cur,org,actor,"compliance.refresh",start)
+    return {"candidates":len(found)}
+
 @router.post("/refresh")
 def refresh(body:Period,actor=Depends(gaz_subject)):
     if not 0<=(body.end-body.start).days<=90: raise HTTPException(400,"Select up to 91 days")
     def run():
-        rows=timesheet_data(actor,body.start,body.end)
-        found=list(candidates(rows,datetime.now(timezone.utc)))
         with hr(actor) as (cur,org):
             lock(cur,org)
-            for r,kind,evidence in found:
-                cur.execute("""INSERT INTO attendance.compliance_incidents(organization_id,assignment_id,employee_id,work_date,kind,evidence)
-                VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(organization_id,assignment_id,kind) DO NOTHING""",
-                (org,r["id"],r["employee_id"],r["work_date"],kind,evidence))
-            # Withdraw candidates no longer supported, unless already attached to an approved warning.
-            current={(str(r["id"]),k):ev for r,k,ev in found}
-            cur.execute("""SELECT i.assignment_id,i.kind,i.evidence,i.status FROM attendance.compliance_incidents i
-                WHERE i.organization_id=%s AND i.work_date BETWEEN %s AND %s AND NOT EXISTS
-                (SELECT 1 FROM attendance.compliance_warning_items w WHERE (w.organization_id,w.assignment_id,w.kind)=(i.organization_id,i.assignment_id,i.kind))""",(org,body.start,body.end))
-            for i in cur.fetchall():
-                ev=current.get((str(i["assignment_id"]),i["kind"]))
-                if ev is None or ev!=i["evidence"] or i["status"]=="withdrawn":
-                    cur.execute("""UPDATE attendance.compliance_incidents SET status=%s,evidence=COALESCE(%s,evidence),reason=NULL,reviewed_by=NULL,reviewed_at=NULL
-                    WHERE organization_id=%s AND assignment_id=%s AND kind=%s""",
-                    ("pending" if ev else "withdrawn",ev,org,i["assignment_id"],i["kind"]))
-            audit(cur,org,actor,"compliance.refresh",body.start)
-        return {"candidates":len(found)}
+            return reconcile(cur,org,actor,body.start,body.end,datetime.now(timezone.utc))
     return safe(run)
+
 
 def incident_rows(cur,org,depts=None):
     cur.execute("""SELECT i.*,e.full_name,e.employee_number,d.name department,

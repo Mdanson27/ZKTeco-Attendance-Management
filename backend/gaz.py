@@ -165,9 +165,9 @@ def period(start,end):
     b=datetime.combine(end+timedelta(days=1),time.min,TZ)
     return a,b
 
-def report_data(actor,start,end,branch=None,department=None,employee=None):
+def report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     a,b=period(start,end)
-    with device_session(GAZ_ORG,actor) as (cur,org,m):
+    with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
         cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,b.name AS branch,d.label AS device,
           e.id AS employee_id,e.full_name,e.employee_number,e.department_id,
           COALESCE(p.interpretation,'unresolved') interpretation,COALESCE(p.processing_status,'pending') processing_status
@@ -188,9 +188,9 @@ def report_data(actor,start,end,branch=None,department=None,employee=None):
 def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,actor=Depends(gaz_subject)):
     return safe(report_data,actor,start,end,branch,department,employee)
 
-def roster_data(actor,start,end,branch=None,department=None,employee=None):
+def roster_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     period(start,end)
-    with device_session(GAZ_ORG,actor) as (cur,org,m):
+    with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
         cur.execute("""SELECT a.id,a.work_date,e.id employee_id,e.employee_number,e.full_name,b.name AS branch,
           d.name AS department,s.name AS shift,s.starts_at,s.ends_at,s.grace_minutes
           FROM attendance.shift_assignments a JOIN attendance.employees e ON (a.organization_id,a.employee_id)=(e.organization_id,e.id)
@@ -285,15 +285,15 @@ def export(fmt:str,start:date,end:date,branch:UUID|None=None,department:UUID|Non
     doc.build(story,onFirstPage=footer,onLaterPages=footer)
     return StreamingResponse(iter([out.getvalue()]),media_type="application/pdf",headers=headers)
 
-def timesheet_data(actor,start,end,branch=None,department=None,employee=None):
+def timesheet_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     # Query surrounding days so overnight shifts and adjoining assignments are visible.
     period(start,end)
-    all_roster=roster_data(actor,start-timedelta(days=1),end+timedelta(days=1),branch,department,employee) if (end-start).days<=90 else roster_data(actor,start,end,branch,department,employee)
+    all_roster=roster_data(actor,start-timedelta(days=1),end+timedelta(days=1),branch,department,employee,session_factory=session_factory) if (end-start).days<=90 else roster_data(actor,start,end,branch,department,employee,session_factory=session_factory)
     windows=defaultdict(list)
     for sh in all_roster:
         a,b=shift_window(sh["work_date"],sh["starts_at"],sh["ends_at"],"Africa/Kampala")
         windows[sh["employee_id"]].append((sh,a,b))
-    punches=report_data(actor,start,end+timedelta(days=1),branch,department,employee)
+    punches=report_data(actor,start,end+timedelta(days=1),branch,department,employee,session_factory=session_factory)
     assigned=defaultdict(list)
     ambiguities=defaultdict(int)
     for r in punches:

@@ -8,7 +8,7 @@ const fmtDate=v=>v?new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Kampala",da
 const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Kampala",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());const iso=t=>t.find(p=>p.type==="year").value+"-"+t.find(p=>p.type==="month").value+"-"+t.find(p=>p.type==="day").value;
 $("start").value=iso(today).slice(0,8)+"01";$("end").value=iso(today);
 for(let i=0;i<28;i++){const s=N("span",Array.from({length:70},(_,j)=>(i*13+j*7+i*j)%3===0?"1":"0").join("\n"));s.style.animationDelay=(-i*1.63)+"s";document.querySelector(".binary").append(s)}
-for(const [key,title,icon] of pages){const b=N("button",undefined);b.dataset.page=key;b.append(N("span",icon,"nav-symbol"),N("span",title));b.onclick=()=>select(key);$("nav").append(b)}
+for(const [key,title,icon] of pages){const b=N("button",undefined);b.dataset.page=key;b.append(N("span",icon,"nav-symbol"),N("span",title));if(key==="compliance"){const badge=N("span","","compliance-badge");badge.id="compliance-alert";badge.hidden=true;b.append(badge)}b.onclick=()=>select(key);$("nav").append(b)}
 function option(s,id,label){const o=N("option",label);o.value=id;s.append(o)}
 function setOptions(s,items,all,display=x=>x.name){const prior=s.value;s.replaceChildren();if(all!==null)option(s,"",all);for(const item of items)option(s,item.id,display(item));if([...s.options].some(o=>o.value===prior))s.value=prior}
 function params(extra={}){const p=new URLSearchParams({start:$("start").value,end:$("end").value});if($("branch").value)p.set("branch",$("branch").value);if($("department").value)p.set("department",$("department").value);for(const [k,v] of Object.entries(extra))if(v)p.set(k,v);return p}
@@ -81,9 +81,20 @@ async function render(page,c){
  return fragment
 }
 async function load(reloadCatalog=false){if(!appState.ready)return;const ticket=++appState.epoch;appState.busy=true;$("error").textContent="";$("notice").textContent="Loading verified workspace data…";try{const c=reloadCatalog||!appState.catalog?await catalog():appState.catalog;const v=await render(appState.page,c);if(ticket!==appState.epoch)return;$("content").replaceChildren(v);$("notice").textContent="Data updated "+fmtDate(new Date())+" · Only actual authorized GAZ records are displayed. Unconfigured metrics remain unavailable."}catch(e){if(ticket===appState.epoch){$("content").replaceChildren(empty("Unable to load this view."));$("error").textContent=e.message;$("notice").textContent="Workspace data unavailable."}}finally{if(ticket===appState.epoch)appState.busy=false}}
-async function enter(){await api("session");appState.ready=true;$("login").hidden=true;$("app").hidden=false;select("overview")}
+let reminderTimer=null,reminderBusy=false;
+function paintComplianceBadge(v){
+ const badge=$("compliance-alert");if(!badge)return;
+ const count=v.reviews.pending+v.warnings_ready+v.approved+v.uncertain;
+ badge.textContent=count>99?"99+":String(count);badge.hidden=count===0;
+ badge.title=count+" compliance actions outstanding";
+}
+async function refreshComplianceBadge(){
+ if(!appState.ready||reminderBusy)return;
+ reminderBusy=true;try{const v=await data("compliance/notifications");if(appState.ready)paintComplianceBadge(v)}catch(e){/* Keep existing status; next poll retries. */}finally{reminderBusy=false}
+}
+async function enter(){await api("session");appState.ready=true;clearInterval(reminderTimer);reminderTimer=setInterval(refreshComplianceBadge,60000);void refreshComplianceBadge();$("login").hidden=true;$("app").hidden=false;select("overview")}
 $("google").onclick=async()=>{try{$("login-error").textContent="";await appState.auth.signIn.social({provider:"google",callbackURL:location.origin+"/workspace/"})}catch(e){$("login-error").textContent="Google sign-in could not start. Please try again."}};
-$("logout").onclick=async()=>{appState.ready=false;appState.epoch++;appState.catalog=null;appState.employee=null;$("content").replaceChildren();$("app").hidden=true;$("login").hidden=false;$("global-search").value="";try{await appState.auth.signOut()}catch{$("login-error").textContent="Sign-out could not be confirmed. Close the browser and sign out from your identity provider."}};
+$("logout").onclick=async()=>{appState.ready=false;clearInterval(reminderTimer);reminderTimer=null;if($("compliance-alert"))$("compliance-alert").hidden=true;appState.epoch++;appState.catalog=null;appState.employee=null;$("content").replaceChildren();$("app").hidden=true;$("login").hidden=false;$("global-search").value="";try{await appState.auth.signOut()}catch{$("login-error").textContent="Sign-out could not be confirmed. Close the browser and sign out from your identity provider."}};
 $("refresh").onclick=()=>load(true);$("apply").onclick=()=>load();
 $("menu").onclick=()=>{if(innerWidth<=760)document.body.classList.toggle("nav-open");else document.body.classList.toggle("side-hidden")};
 $("global-search").addEventListener("keydown",e=>{if(e.key==="Enter")select("employees")});
