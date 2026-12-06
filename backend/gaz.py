@@ -37,7 +37,7 @@ def safe(fn, *args):
 
 @router.get("/config")
 def config():
-    return {"authUrl":os.environ.get("NEON_AUTH_URL",""),"account":OWNER_EMAIL}
+    return {"authUrl":os.environ.get("NEON_AUTH_URL","")}
 
 @router.get("/session")
 def session(actor=Depends(gaz_subject)):
