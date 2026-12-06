@@ -69,6 +69,7 @@ async function render(page,c){
  }else if(page==="compliance"){
    add(await complianceView(c));
  }else if(page==="reports"){
+     add(await monthlyReportView());
    const rows=await data("attendance?"+params());const p=panel("Attendance transaction report","GAZ-branded PDF or structured CSV. Uses selected filters.");p.append(reportButtons("punches"),table(rows,punchCols));add(p);const r=panel("Shift roster report","Assigned employees, department, station and shift times");r.append(reportButtons("roster"));add(r)
  }else if(page==="devices"){
    const p=panel("Registered attendance devices","Access-only devices are excluded from attendance integration.");p.append(table(c.devices,[["label","Device"],["model","Model"],["serial_number","Serial"],["enabled","Enabled"],["last_seen_at","Last observed",r=>fmtDate(r.last_seen_at)]]));add(p);const r=panel("Pilot connection status","Physical scanner sync and BioTime are separate integration jobs; this workspace displays registered device metadata.");r.append(N("p","No device settings are changed from this dashboard. An always-available authorized connector is required for production synchronization."));add(r)
