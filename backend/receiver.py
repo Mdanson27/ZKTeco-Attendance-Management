@@ -14,7 +14,9 @@ from psycopg.rows import dict_row
 from starlette.concurrency import run_in_threadpool
 from .adms_protocol import parse_attlog, initialization, MAX_BODY
 
-app = FastAPI(title="AutoMinds ADMS", docs_url=None, redoc_url=None, openapi_url=None)
+from .compliance_automation import lifespan
+
+app = FastAPI(lifespan=lifespan,title="AutoMinds ADMS", docs_url=None, redoc_url=None, openapi_url=None)
 
 def admission(request):
     serial = request.query_params.get("SN", "")
@@ -127,3 +129,6 @@ from .gaz import router as gaz_router
 app.include_router(gaz_router)
 from .compliance import router as compliance_router
 app.include_router(compliance_router)
+
+from .compliance_automation import router as automation_router
+app.include_router(automation_router)
