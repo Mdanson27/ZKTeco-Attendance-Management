@@ -1,0 +1,4 @@
+# GAZ public portal
+Production URL: https://gaz-workforce-os.pages.dev/
+Cloudflare Pages serves the GitHub workspace assets and proxies only /api/gaz routes to Railway. It does not expose device ingestion routes. API responses use no-store, and Railway still verifies identity and membership.
+Build from this directory with powershell -ExecutionPolicy Bypass -File build.ps1, then deploy using npx wrangler pages deploy public --project-name gaz-workforce-os --branch main. The Cloudflare Pages project is Direct Upload, not Git-autodeployed. Neon Auth must trust the production origin. Never add credentials or actual employee records to this directory.

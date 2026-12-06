@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import worker from './public/_worker.js';
+const origin='https://gaz-workforce-os.pages.dev';
+let calls=0;globalThis.fetch=async (url,init)=>{calls++;url=new URL(url);assert.equal(url.origin,'https://zkteco-attendance-management-production.up.railway.app');assert.equal(init.redirect,'manual');assert.equal(init.cache,'no-store');if(url.pathname.endsWith('/catalog')){assert.equal(init.headers.get('Authorization'),'Bearer test-token');return new Response('{"detail":"Invalid session"}',{status:401,headers:{'Content-Type':'application/json','Set-Cookie':'must-not-forward=1'}})}return new Response('{"account":"test"}',{status:200,headers:{'Content-Type':'application/json'}})};
+const env={ASSETS:{fetch:async()=>new Response('test html',{headers:{'Content-Type':'text/html'}})}};
+const run=(p,opts)=>worker.fetch(new Request(origin+p,opts),env);
+assert.equal((await run('/')).status,302);
+assert.equal((await run('/workspace/')).status,200);
+assert.equal((await run('/api/gaz/catalog')).status,401);assert.equal(calls,0);
+assert.equal((await run('/api/gaz/config')).status,200);
+let r=await run('/api/gaz/catalog',{headers:{Authorization:'Bearer test-token'}});assert.equal(r.status,401);assert.equal(r.headers.get('set-cookie'),null);assert.match(r.headers.get('cache-control'),/no-store/);
+assert.equal((await run('/api/gaz/employees',{method:'POST',headers:{Origin:'https://other.example',Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,403);
+assert.equal((await run('/api/health')).status,404);assert.equal((await run('/iclock/cdata')).status,404);
+console.log('8 gateway checks passed');

@@ -1,0 +1,26 @@
+const UPSTREAM = "https://zkteco-attendance-management-production.up.railway.app";
+const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp"]);
+const API = /^\/api\/gaz\/(?:config|session|catalog|analytics|attendance|roster|timesheets|audit|exceptions|branches|departments|employees(?:\/[0-9a-fA-F-]{36})?|shifts|assignments|mappings|reports\/(?:csv|pdf))$/;
+function secure(headers){const h=new Headers(headers);h.set("Cache-Control","private, no-store, max-age=0");h.set("CDN-Cache-Control","no-store");h.set("X-Content-Type-Options","nosniff");h.set("Referrer-Policy","strict-origin-when-cross-origin");h.set("X-Frame-Options","DENY");h.set("X-Robots-Tag","noindex, nofollow");return h}
+function error(status,detail){return new Response(JSON.stringify({detail}),{status,headers:secure({"Content-Type":"application/json"})})}
+export default {async fetch(request,env){
+ const url=new URL(request.url),p=url.pathname,method=request.method;
+ if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
+ if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);return new Response(res.body,{status:res.status,headers:secure(res.headers)})}
+ if(!API.test(p))return error(404,"Not found");
+ if(!["GET","POST","PATCH"].includes(method)||p==="/api/gaz/config"&&method!=="GET")return error(405,"Method not allowed");
+ if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin)return error(403,"Cross-origin request denied");
+ const headers=new Headers({Accept:request.headers.get("Accept")||"application/json"});
+ const auth=request.headers.get("Authorization");
+ if(p!=="/api/gaz/config"&&(!auth||!/^Bearer [^\s]+$/.test(auth)||auth.length>8192))return error(401,"Sign in required");
+ if(auth&&p!=="/api/gaz/config")headers.set("Authorization",auth);
+ if(method!=="GET"){if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return error(415,"JSON required");headers.set("Content-Type","application/json");}
+ try{
+ const target=new URL(p+url.search,UPSTREAM);
+ const res=await fetch(target.toString(),{method,headers,body:method==="GET"?undefined:request.body,redirect:"manual",cache:"no-store"});
+ if(res.status>=300&&res.status<400)return error(502,"Unexpected upstream redirect");
+ const out=new Headers();
+ for(const name of ["Content-Type","Content-Disposition"])if(res.headers.has(name))out.set(name,res.headers.get(name));
+ return new Response(res.body,{status:res.status,headers:secure(out)});
+ }catch(e){console.error("GAZ upstream request failed",e.name, String(e.message).slice(0,160));return error(502,"Attendance service temporarily unavailable");}
+}};
