@@ -86,3 +86,28 @@ $("menu").onclick=()=>{if(innerWidth<=760)document.body.classList.toggle("nav-op
 $("global-search").addEventListener("keydown",e=>{if(e.key==="Enter")select("employees")});
 setInterval(()=>{if(appState.ready&&appState.page==="attendance"&&!appState.busy&&!document.hidden)load()},15000);
 (async()=>{try{const r=await fetch("/api/gaz/config",{cache:"no-store"});if(!r.ok)throw Error("Authentication configuration unavailable");const cfg=await r.json();if(!cfg.authUrl||typeof window.createGazAuth!=="function")throw Error("Authentication service is not configured");appState.auth=window.createGazAuth(cfg.authUrl);$("google").disabled=false;const session=await appState.auth.getSession();if(session?.data?.user){if(String(session.data.user.email).toLowerCase()!==cfg.account){await appState.auth.signOut();throw Error("Use the authorized AutoMinds Africa account.")}await enter()}}catch(e){$("login-error").textContent=e.message}})();
+
+// Verify ownership of the pre-provisioned administrator email. No registration or auth bypass.
+(() => {
+ const panel=document.querySelector(".login-panel"), owner="automindsafrica@gmail.com";
+ const errorCode=new URLSearchParams(location.search).get("error");
+ if(errorCode){
+   const messages={account_not_linked:"Google is not linked to your administrator account yet. Verify your authorized email below, then try Google again.",access_denied:"Sign-in was denied. Use the authorized AutoMinds Africa account."};
+   $("login-error").textContent=messages[errorCode]||"Sign-in could not be completed. Please try again.";
+   history.replaceState(null,"",location.pathname);
+ }
+ const recover=N("details",undefined,"recover"); recover.open=errorCode==="account_not_linked";
+ const summary=N("summary","Verify administrator email"); const help=N("p","A one-time code will be sent only to "+owner+". Enter it here to verify ownership, then continue with Google.");
+ const send=N("button","Send verification code","secondary"); send.type="button";
+ const form=N("form",undefined,"recovery-form"); form.hidden=true;
+ const label=N("label","Email verification code"); const code=N("input"); code.type="text"; code.autocomplete="one-time-code"; code.inputMode="numeric"; code.maxLength=12; code.required=true; label.append(code);
+ const verify=N("button","Verify email","primary"); verify.type="submit"; const status=N("p"); status.setAttribute("role","status"); form.append(label,verify); recover.append(summary,help,send,form,status); panel.append(recover);
+ async function call(path,body){
+   const cfg=await fetch("/api/gaz/config",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("Authentication service unavailable.");return r.json()});
+   if(cfg.account!==owner||!cfg.authUrl||new URL(cfg.authUrl).protocol!=="https:")throw Error("Authentication configuration unavailable.");
+   const res=await fetch(cfg.authUrl.replace(/\/$/,"")+path,{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store"});
+   const result=await res.json().catch(()=>({})); if(!res.ok)throw Error(typeof result.message==="string"?result.message:"Verification request failed.");return result;
+ }
+ send.onclick=async()=>{send.disabled=true;status.textContent="Requesting verification email…";try{await call("/email-otp/send-verification-otp",{email:owner,type:"email-verification"});form.hidden=false;code.focus();status.textContent="Check the AutoMinds Africa inbox (and spam folder).";}catch(e){status.textContent=e.message;}finally{send.disabled=false;}};
+ form.onsubmit=async e=>{e.preventDefault();verify.disabled=true;status.textContent="Verifying…";try{await call("/email-otp/verify-email",{email:owner,otp:code.value.trim()});code.value="";form.hidden=true;status.textContent="Email verified. Click Continue with Google and select the AutoMinds Africa account."; $("login-error").textContent="";}catch(e){status.textContent=e.message;}finally{verify.disabled=false;}};
+})();
