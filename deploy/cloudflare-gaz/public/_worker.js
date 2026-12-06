@@ -1,13 +1,17 @@
 const UPSTREAM = "https://zkteco-attendance-management-production.up.railway.app";
-const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp"]);
+const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp","/workspace/compliance.js","/workspace/hod.html","/workspace/hod.js"]);
 const API = /^\/api\/gaz\/(?:config|session|catalog|analytics|attendance|roster|timesheets|audit|exceptions|branches|departments|employees(?:\/[0-9a-fA-F-]{36})?|shifts|assignments|mappings|reports\/(?:csv|pdf))$/;
+const COMPLIANCE_GET = /^\/api\/gaz\/compliance(?:\/hod)?$/;
+const COMPLIANCE_POST = /^\/api\/gaz\/compliance\/(?:refresh|contact|hod-grant|hod-revoke|approve|(?:hod\/)?review\/[0-9a-fA-F-]{36}\/(?:late|absence)|(?:cancel|send)\/[0-9a-fA-F-]{36})$/;
 function secure(headers){const h=new Headers(headers);h.set("Cache-Control","private, no-store, max-age=0");h.set("CDN-Cache-Control","no-store");h.set("X-Content-Type-Options","nosniff");h.set("Referrer-Policy","strict-origin-when-cross-origin");h.set("X-Frame-Options","DENY");h.set("X-Robots-Tag","noindex, nofollow");return h}
 function error(status,detail){return new Response(JSON.stringify({detail}),{status,headers:secure({"Content-Type":"application/json"})})}
 export default {async fetch(request,env){
  const url=new URL(request.url),p=url.pathname,method=request.method;
  if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
  if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);return new Response(res.body,{status:res.status,headers:secure(res.headers)})}
- if(!API.test(p))return error(404,"Not found");
+ const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p);
+ if(!API.test(p)&&!complianceGet&&!compliancePost)return error(404,"Not found");
+ if((complianceGet&&method!=="GET")||(compliancePost&&method!=="POST"))return error(405,"Method not allowed");
  if(!["GET","POST","PATCH"].includes(method)||p==="/api/gaz/config"&&method!=="GET")return error(405,"Method not allowed");
  if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin)return error(403,"Cross-origin request denied");
  const headers=new Headers({Accept:request.headers.get("Accept")||"application/json"});
