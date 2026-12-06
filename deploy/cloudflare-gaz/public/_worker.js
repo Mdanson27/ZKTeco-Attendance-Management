@@ -1,7 +1,8 @@
 const UPSTREAM = "https://zkteco-attendance-management-production.up.railway.app";
-const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp","/workspace/compliance.js","/workspace/hod.html","/workspace/hod","/workspace/hod.js"]);
+const STATIC = new Set(["/workspace/","/workspace/index.html","/workspace/styles.css","/workspace/app.js","/workspace/auth.bundle.js","/workspace/gaz-logo.webp","/workspace/compliance.js","/workspace/onboarding.js","/workspace/hod.html","/workspace/hod","/workspace/hod.js"]);
 const API = /^\/api\/gaz\/(?:config|session|catalog|analytics|attendance|roster|timesheets|audit|exceptions|branches|departments|employees(?:\/[0-9a-fA-F-]{36})?|shifts|assignments|mappings|reports\/(?:csv|pdf))$/;
 const COMPLIANCE_GET = /^\/api\/gaz\/compliance(?:\/hod)?(?:\/notifications)?$/;
+const ONBOARDING_POST = /^\/api\/gaz\/onboarding\/(?:preview|commit)$/;
 const COMPLIANCE_POST = /^\/api\/gaz\/compliance\/(?:refresh|contact|hod-grant|hod-revoke|approve|(?:hod\/)?review\/[0-9a-fA-F-]{36}\/(?:late|absence)|(?:cancel|send)\/[0-9a-fA-F-]{36})$/;
 function secure(headers){const h=new Headers(headers);h.set("Cache-Control","private, no-store, max-age=0");h.set("CDN-Cache-Control","no-store");h.set("X-Content-Type-Options","nosniff");h.set("Referrer-Policy","strict-origin-when-cross-origin");h.set("X-Frame-Options","DENY");h.set("X-Robots-Tag","noindex, nofollow");return h}
 function error(status,detail){return new Response(JSON.stringify({detail}),{status,headers:secure({"Content-Type":"application/json"})})}
@@ -10,7 +11,7 @@ export default {async fetch(request,env){
  if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
  if(p==="/workspace/hod.html"&&["GET","HEAD"].includes(method))return new Response(null,{status:308,headers:secure({Location:"/workspace/hod"})});
  if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/")||p==="/workspace/hod")h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
- const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p);
+ const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p)||ONBOARDING_POST.test(p);
  if(!API.test(p)&&!complianceGet&&!compliancePost)return error(404,"Not found");
  if((complianceGet&&method!=="GET")||(compliancePost&&method!=="POST"))return error(405,"Method not allowed");
  if(!["GET","POST","PATCH"].includes(method)||p==="/api/gaz/config"&&method!=="GET")return error(405,"Method not allowed");

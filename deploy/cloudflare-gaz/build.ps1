@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 New-Item -ItemType Directory -Path "public/workspace" -Force | Out-Null
-foreach ($f in @("index.html","styles.css","app.js","auth.bundle.js","gaz-logo.webp","compliance.js","hod.html","hod.js")) {
+foreach ($f in @("index.html","styles.css","app.js","auth.bundle.js","gaz-logo.webp","compliance.js","onboarding.js","hod.html","hod.js")) {
     $source = "../../backend/workspace/$f"
     $target = "public/workspace/$f"
     Copy-Item $source $target -ErrorAction Stop
