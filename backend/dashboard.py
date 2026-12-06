@@ -13,7 +13,7 @@ from .employee_management import list_employees
 
 router=APIRouter(prefix="/api/workspace")
 
-async def subject(authorization: str=Header(default="")):
+async def verified_identity(authorization: str):
     if not authorization.startswith("Bearer ") or len(authorization)>8192:
         raise HTTPException(401,"Sign in required")
     url=os.environ.get("NEON_AUTH_URL")
@@ -32,11 +32,15 @@ async def subject(authorization: str=Header(default="")):
         expires=datetime.fromisoformat(session["expiresAt"].replace("Z","+00:00"))
         if expires<=datetime.now(timezone.utc):
             raise HTTPException(401,"Session expired")
-        if str(user.get("email","")).lower() != "automindsafrica@gmail.com":
-            raise HTTPException(403,"Workspace access denied")
-        return str(user["id"])
+        return {"id":str(user["id"]),"email":str(user.get("email","")).lower()}
     except (httpx.HTTPError,ValueError,KeyError,TypeError,AttributeError):
         raise HTTPException(503,"Authentication unavailable")
+
+async def subject(authorization: str=Header(default="")):
+    user=await verified_identity(authorization)
+    if user["email"]!="automindsafrica@gmail.com":
+        raise HTTPException(403,"Workspace access denied")
+    return user["id"]
 
 def safe_call(fn,*args):
     try:

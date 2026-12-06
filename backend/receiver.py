@@ -125,3 +125,5 @@ app.mount("/presentation", StaticFiles(directory=Path(__file__).parent/"presenta
 
 from .gaz import router as gaz_router
 app.include_router(gaz_router)
+from .compliance import router as compliance_router
+app.include_router(compliance_router)
