@@ -11,7 +11,7 @@ for(const [key,title,icon] of pages){const b=N("button",undefined);b.dataset.pag
 function option(s,id,label){const o=N("option",label);o.value=id;s.append(o)}
 function setOptions(s,items,all,display=x=>x.name){const prior=s.value;s.replaceChildren();if(all!==null)option(s,"",all);for(const item of items)option(s,item.id,display(item));if([...s.options].some(o=>o.value===prior))s.value=prior}
 function params(extra={}){const p=new URLSearchParams({start:$("start").value,end:$("end").value});if($("branch").value)p.set("branch",$("branch").value);if($("department").value)p.set("department",$("department").value);for(const [k,v] of Object.entries(extra))if(v)p.set(k,v);return p}
-async function token(){const a=appState.auth;let t;if(typeof a.getJWTToken==="function")t=await a.getJWTToken();else if(typeof a.token==="function"){const r=await a.token();t=r?.data?.token}if(typeof t!=="string"||t.length<10)throw Error("No verified sign-in session. Please sign in again.");return t}
+async function token(){const a=appState.auth;let session;try{session=await a.getSession()}catch(e){throw Error("Could not retrieve the verified session: "+e.message)}if(session?.error)throw Error("Session check failed: "+(session.error.message||session.error.status||"unknown error"));const t=session?.data?.session?.token;if(typeof t!=="string"||t.length<10)throw Error("No verified sign-in session. Please sign in again.");return t}
 async function api(path,method="GET",body){const r=await fetch("/api/gaz/"+path,{method,headers:{Authorization:"Bearer "+await token(),...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,cache:"no-store"});if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(typeof j.detail==="string"?j.detail:"Request failed ("+r.status+")")}return r}
 const data=async(path)=>await(await api(path)).json();
 async function catalog(){appState.catalog=await data("catalog");setOptions($("branch"),appState.catalog.branches,"All stations");setOptions($("department"),appState.catalog.departments,"All departments");return appState.catalog}
@@ -85,7 +85,7 @@ $("refresh").onclick=()=>load(true);$("apply").onclick=()=>load();
 $("menu").onclick=()=>{if(innerWidth<=760)document.body.classList.toggle("nav-open");else document.body.classList.toggle("side-hidden")};
 $("global-search").addEventListener("keydown",e=>{if(e.key==="Enter")select("employees")});
 setInterval(()=>{if(appState.ready&&appState.page==="attendance"&&!appState.busy&&!document.hidden)load()},15000);
-(async()=>{try{const r=await fetch("/api/gaz/config",{cache:"no-store"});if(!r.ok)throw Error("Authentication configuration unavailable");const cfg=await r.json();if(!cfg.authUrl||typeof window.createGazAuth!=="function")throw Error("Authentication service is not configured");appState.auth=window.createGazAuth(cfg.authUrl);$("google").disabled=false;const session=await appState.auth.getSession();if(session?.data?.user){if(String(session.data.user.email).toLowerCase()!==cfg.account){await appState.auth.signOut();throw Error("Use the authorized AutoMinds Africa account.")}await enter()}}catch(e){$("login-error").textContent=e.message}})();
+(async()=>{try{const r=await fetch("/api/gaz/config",{cache:"no-store"});if(!r.ok)throw Error("Authentication configuration unavailable");const cfg=await r.json();if(!cfg.authUrl||typeof window.createGazAuth!=="function")throw Error("Authentication service is not configured");appState.auth=window.createGazAuth(cfg.authUrl);$("google").disabled=false;const session=await appState.auth.getSession();if(session?.error)throw Error("Session check failed: "+(session.error.message||session.error.status||"unknown error"));if(session?.data?.user){if(String(session.data.user.email).toLowerCase()!==cfg.account){await appState.auth.signOut();throw Error("Use the authorized AutoMinds Africa account.")}await enter()}}catch(e){$("login-error").textContent=e.message}})();
 
 // Verify ownership of the pre-provisioned administrator email. No registration or auth bypass.
 (() => {
@@ -94,7 +94,7 @@ setInterval(()=>{if(appState.ready&&appState.page==="attendance"&&!appState.busy
  if(errorCode){
    const messages={account_not_linked:"Google is not linked to your administrator account yet. Verify your authorized email below, then try Google again.",access_denied:"Sign-in was denied. Use the authorized AutoMinds Africa account."};
    $("login-error").textContent=messages[errorCode]||"Sign-in could not be completed. Please try again.";
-   history.replaceState(null,"",location.pathname);
+   const clean=new URL(location.href);clean.searchParams.delete("error");history.replaceState(null,"",clean.href);
  }
  const recover=N("details",undefined,"recover"); recover.open=errorCode==="account_not_linked";
  const summary=N("summary","Verify administrator email"); const help=N("p","A one-time code will be sent only to "+owner+". Enter it here to verify ownership, then continue with Google.");
