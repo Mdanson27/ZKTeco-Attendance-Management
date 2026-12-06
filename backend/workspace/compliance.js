@@ -34,7 +34,7 @@ async function complianceView(c){
   const contacts=panel("Employee email directory","Enter only a verified work email. No address is inferred from a name.");
   if(c.employees.length)contacts.append(form([["employee_id","Employee","select",selections(c.employees,x=>x.employee_number+" / "+x.full_name)],["email","Verified email","email"]],x=>api("compliance/contact","POST",x),"Save email"));f.append(contacts);
   const hod=panel("Head of Department access","Grant a verified Google email access only to the selected department's exception review portal.");
-  const link=N("a","Open HOD review portal");link.href="/workspace/hod.html";hod.append(link);
+  const link=N("a","Open HOD review portal");link.href="/workspace/hod";hod.append(link);
   if(c.departments.length)hod.append(form([["department_id","Department","select",selections(c.departments,x=>x.name)],["email","HOD Google email","email"]],x=>api("compliance/hod-grant","POST",x),"Grant access"));
   hod.append(table(v.hods,[["department_id","Department",r=>c.departments.find(x=>x.id===r.department_id)?.name||"Unavailable"],["email","HOD email"],["email","Action",r=>button("Revoke",async()=>{if(!confirm("Revoke this department access?"))return;await api("compliance/hod-revoke","POST",r);await load()})]]));f.append(hod);
   return f;

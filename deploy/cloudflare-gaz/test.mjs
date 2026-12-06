@@ -11,7 +11,10 @@ assert.equal((await run('/api/gaz/config')).status,200);
 let r=await run('/api/gaz/catalog',{headers:{Authorization:'Bearer test-token'}});assert.equal(r.status,401);assert.equal(r.headers.get('set-cookie'),null);assert.match(r.headers.get('cache-control'),/no-store/);
 assert.equal((await run('/api/gaz/employees',{method:'POST',headers:{Origin:'https://other.example',Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,403);
 assert.equal((await run('/api/health')).status,404);assert.equal((await run('/iclock/cdata')).status,404);
-assert.equal((await run('/workspace/hod.html')).status,200);
+assert.equal((await run('/workspace/hod.html')).status,308);
+assert.equal((await run('/workspace/hod.html')).headers.get('location'),'/workspace/hod');
+assert.equal((await run('/workspace/hod')).status,200);
+assert.equal((await run('/workspace/hod')).headers.get('content-type'),'text/html; charset=utf-8');
 assert.equal((await run('/workspace/compliance.js')).status,200);
 assert.equal((await run('/workspace/hod.js')).status,200);
 assert.equal((await run('/api/gaz/compliance')).status,401);
@@ -24,4 +27,4 @@ assert.equal((await run('/api/gaz/compliance/approve',{method:'POST',headers:{Or
 assert.equal((await run('/workspace/app.js')).headers.get('content-type'),'application/javascript; charset=utf-8');
 assert.equal((await run('/workspace/')).headers.get('content-type'),'text/html; charset=utf-8');
 assert.equal((await run('/workspace/styles.css')).headers.get('content-type'),'text/css; charset=utf-8');
-console.log('21 gateway checks passed');
+console.log('24 gateway checks passed');
