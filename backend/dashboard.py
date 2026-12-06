@@ -21,7 +21,7 @@ router=APIRouter(prefix="/api/workspace")
 def signing_keys(url):
     return jwt.PyJWKClient(url+"/.well-known/jwks.json",timeout=8,lifespan=300)
 
-async def subject(authorization: str=Header(default="")):
+async def verified_identity(authorization: str):
     if not authorization.startswith("Bearer ") or len(authorization)>8192:
         raise HTTPException(401,"Sign in required")
     token=authorization[7:]
@@ -42,12 +42,20 @@ async def subject(authorization: str=Header(default="")):
         raise HTTPException(401,"Invalid or expired session")
     if claims.get("emailVerified") is not True or claims.get("banned") is True:
         raise HTTPException(401,"Verified session required")
-    if str(claims.get("email","")).lower()!="automindsafrica@gmail.com":
-        raise HTTPException(403,"Workspace access denied")
+    email=claims.get("email")
+    if not isinstance(email,str) or not email.strip():
+        raise HTTPException(401,"Verified session required")
     try:
-        return str(UUID(claims["sub"]))
+        return {"id":str(UUID(claims["sub"])),"email":email.lower()}
     except (ValueError,TypeError,AttributeError):
         raise HTTPException(401,"Invalid session identity")
+
+
+async def subject(authorization: str=Header(default="")):
+    user=await verified_identity(authorization)
+    if user["email"]!="automindsafrica@gmail.com":
+        raise HTTPException(403,"Workspace access denied")
+    return user["id"]
 
 
 def safe_call(fn,*args):
