@@ -42,12 +42,16 @@ def serial_check(value):
     return value
 
 def biotime_event(row):
+    if row.get("emp_code") is None or row.get("emp_code")=="":
+        raise ValueError("Missing employee code")
     return Event(str(row["emp_code"]),datetime.strptime(row["punch_time"],"%Y-%m-%d %H:%M:%S"),
                  str(row["punch_state"]),str(row["verify_type"]),str(row.get("work_code") or "0"))
 
 def f18_event(row):
     # pyzk punch is the recorded action; status is verification mode.
     # Preserve unknown values (including 255); never infer in/out here.
+    if row.user_id is None or row.user_id=="":
+        raise ValueError("Missing device user ID")
     return Event(str(row.user_id),row.timestamp,str(row.punch),str(row.status))
 
 def bio_read(client, serial, start):
@@ -103,7 +107,7 @@ def send(client, serial, token, events):
         raise ValueError("Device token missing")
     for offset in range(0,len(events),200):
         batch=events[offset:offset+200]
-        body="\n".join(batch).encode()
+        body="\n".join(e.line() for e in batch).encode()
         r=client.post("/iclock/cdata",params={"SN":serial,"table":"ATTLOG"},
                       headers={"X-Device-Token":token},content=body)
         r.raise_for_status()
@@ -118,6 +122,8 @@ def main():
     p.add_argument("--send",action="store_true",help="Enable only after registry, data and clock review")
     p.add_argument("--interval",type=int,default=90)
     a=p.parse_args()
+    if a.since>datetime.now(TZ).date():
+        p.error("Start date cannot be in the future")
     if a.interval<60:
         p.error("Use at least 60 seconds between full reads")
     sources=["biotime","f18"] if a.source=="both" else [a.source]
