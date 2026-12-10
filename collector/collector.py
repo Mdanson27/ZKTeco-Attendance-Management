@@ -30,7 +30,12 @@ def config():
         if not SERIAL.fullmatch(serial) or serial in serials:raise ValueError("Invalid or repeated serial")
         serials.add(serial)
         if len(os.environ[d["token_env"]])<32:raise ValueError("Device token too short")
-        int(os.environ[d["com_key_env"]])
+        if d.get("kind","sdk")=="biotime":
+            from .biotime import validate_config
+            validate_config(d)
+        elif d.get("kind","sdk")=="sdk":
+            int(os.environ[d["com_key_env"]])
+        else:raise ValueError("Unknown collector type")
     return url,devices
 
 def open_queue(path):
@@ -49,7 +54,10 @@ def line_for(event):
     if not all(x.isascii() and x.isdigit() and len(x)<=32 for x in (punch,verify)):
         raise ValueError("Invalid scanner codes")
     # Match server parser: PIN, local stamp, punch code, verification code.
-    return "\t".join((pin,stamp.strftime("%Y-%m-%d %H:%M:%S"),punch,verify,""))
+    work=str(getattr(event,"work_code",""))
+    if work and (not work.isascii() or not work.isdigit() or len(work)>32):
+        raise ValueError("Invalid work code")
+    return "\t".join((pin,stamp.strftime("%Y-%m-%d %H:%M:%S"),punch,verify,work))
 
 def enqueue(db,serial,events):
     lines=[line_for(e) for e in events]
@@ -110,6 +118,9 @@ def capture_snapshot(d,zk_factory=None):
         if len(records)!=expected:raise RuntimeError("Snapshot count mismatch")
         conn.read_sizes()
         if conn.records!=expected:raise RuntimeError("Scanner changed during snapshot; retry")
+        if "sdk_work_code" in d:
+            from types import SimpleNamespace
+            records=[SimpleNamespace(user_id=r.user_id,timestamp=r.timestamp,punch=r.punch,status=r.status,work_code=d["sdk_work_code"]) for r in records]
         return records
     finally:
         try:conn.disconnect()
@@ -125,7 +136,11 @@ def worker(d,url,root,stop,once=False):
                 # Only upload genuinely captured records, never generated demo events.
                 try:flush(db,url,serial,token)
                 except Exception as exc:LOG.warning("%s pending delivery (%s)",serial,type(exc).__name__)
-                records=capture_snapshot(d)
+                if d.get("kind","sdk")=="biotime":
+                    from .biotime import capture_biotime
+                    records=capture_biotime(d)
+                else:
+                    records=capture_snapshot(d)
                 enqueue(db,serial,records)
                 sent=flush(db,url,serial,token)
                 request(url,serial,token)
