@@ -74,3 +74,12 @@ def test_forbidden_does_not_refresh(monkeypatch):
     def fetch(*a):raise HTTPError("http://100.112.42.123",403,"Forbidden",{},None)
     with pytest.raises(HTTPError):
         capture_biotime(d,fetch,lambda *a:pytest.fail("403 is not token expiry"))
+
+def test_explicit_railway_loopback(monkeypatch):
+    from .biotime import validate_config
+    d=setup(monkeypatch);d["api_base"]="http://127.0.0.1:18080"
+    with pytest.raises(ValueError):validate_config(d)
+    d["railway_loopback"]=True
+    assert validate_config(d)==d["api_base"]
+    d["api_base"]="http://127.0.0.1:18081"
+    with pytest.raises(ValueError):validate_config(d)

@@ -19,7 +19,7 @@ def validate_config(d):
     if u.scheme not in ("http","https") or u.username or u.password or u.path or u.query or u.fragment:
         raise ValueError("Expected private BioTime origin")
     ip=ipaddress.ip_address(u.hostname)
-    if ip not in ipaddress.ip_network("100.64.0.0/10"):
+    if ip not in ipaddress.ip_network("100.64.0.0/10") and not (d.get("railway_loopback") is True and u.hostname=="127.0.0.1" and u.port==18080 and u.scheme=="http"):
         raise ValueError("BioTime must use an authorized Tailscale IP")
     auth_fields=("api_username_env","api_password_env")
     if any(d.get(k) for k in auth_fields):
