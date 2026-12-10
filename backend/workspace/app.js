@@ -25,7 +25,20 @@ function bars(obj,orange=false){const d=N("div",undefined,orange?"orange":"");co
 function form(fields,submit,label="Save"){const f=N("form",undefined,"form");for(const field of fields){const [name,title,type,opts,initial]=field;const l=N("label",title);const i=N(type==="select"?"select":"input");i.name=name;if(type==="select"){for(const [value,label] of opts||[])option(i,value,label)}else{i.type=type||"text";if(type==="number"){i.min=0;i.max=180}if(type==="text")i.maxLength=200;if(initial!==undefined)i.value=initial}i.required=!(opts&&type==="select"&&opts.some(o=>o[0]===""));l.append(i);f.append(l)}const b=N("button",label,"primary");b.type="submit";f.append(b);f.onsubmit=async e=>{e.preventDefault();b.disabled=true;$("error").textContent="";try{const v=Object.fromEntries(new FormData(f));await submit(v);$("notice").textContent="Saved successfully.";await load(true)}catch(e){$("error").textContent=e.message}finally{b.disabled=false}};return f}
 function selections(items,label,emptyOption=false){return [...(emptyOption?[["","Not assigned"]]:[]),...items.map(x=>[x.id,label(x)])]}
 const empCols=[["employee_number","Staff ID"],["full_name","Employee",r=>button(r.full_name,()=>profile(r.id),"subtle")],["branch_name","Station"],["department_name","Department"],["active","Status",r=>N("span",r.active?"Active":"Inactive","status"+(r.active?" active":""))]];
-const punchCols=[["occurred_at","Time (EAT)",r=>fmtDate(r.occurred_at)],["employee_number","Staff no."],["full_name","Employee"],["branch","Station"],["device","Scanner"],["interpretation","Punch"],["processing_status","Status"]];
+const CONTACT_WINDOW_MS=20*60*1000;
+function contactStatus(d,now=Date.now()){
+ if(!d.enabled)return "Disabled";
+ if(!d.last_seen_at)return "No contact recorded";
+ const t=Date.parse(d.last_seen_at);
+ if(!Number.isFinite(t)||t>now+60000)return "Timestamp needs review";
+ return now-t<=CONTACT_WINDOW_MS?"Recent contact":"Contact stale";
+}
+const contactCols=[["label","Scanner"],["serial_number","Serial"],["last_seen_at","Last backend contact (EAT)",r=>fmtDate(r.last_seen_at)],["contact","Contact status",r=>contactStatus(r)]];
+function contactPanel(devices){
+ const p=panel("Scanner synchronization health","Backend contact within 20 minutes is considered recent. Contact alone does not verify a complete snapshot or attendance coverage.");
+ p.append(metricCards([["Recent contact",devices.filter(d=>contactStatus(d)==="Recent contact").length,"Not a physical online check"],["Contact stale",devices.filter(d=>contactStatus(d)==="Contact stale").length,"May be offline or delayed"],["No contact recorded",devices.filter(d=>contactStatus(d)==="No contact recorded").length,"No backend contact recorded"]]),table(devices,contactCols));return p;
+}
+const punchCols=[["occurred_at","Time (EAT)",r=>fmtDate(r.occurred_at)],["employee_number","Staff no."],["full_name","Employee",r=>r.full_name||"Unmapped employee"],["device_pin","Scanner PIN"],["branch","Station"],["device","Scanner"],["punch_code","Raw punch code"],["verify_code","Raw verification code"],["interpretation","Punch interpretation"],["processing_status","Status"]];
 const rosterCols=[["work_date","Work date"],["full_name","Employee"],["branch","Station"],["department","Department"],["shift","Shift"],["starts_at","Start"],["ends_at","End"]];
 const sheetCols=[["work_date","Shift date"],["full_name","Employee"],["shift","Shift"],["first_in","Time in",r=>fmtDate(r.first_in)],["last_out","Time out",r=>fmtDate(r.last_out)],["worked_seconds","Hours",r=>r.worked_seconds===null?"—":(r.worked_seconds/3600).toFixed(2)],["late_seconds","Late (min)",r=>r.late_seconds===null?"—":Math.round(r.late_seconds/60)],["status","Review status"]];
 async function download(fmt,kind="punches",extra={}){const r=await api("reports/"+fmt+"?"+params({...extra,kind}));const blob=await r.blob(),url=URL.createObjectURL(blob),a=N("a");a.href=url;a.download="GAZ-"+kind+"-"+$("start").value+"-"+$("end").value+"."+fmt;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
@@ -42,7 +55,7 @@ async function render(page,c){
    add(metricCards([["Identified staff",a.identified_employees,"With processed records"],["Attendance rate","—","Coverage not verified"],["Attendance devices",c.devices.length,"Registered, non-test",()=>select("devices")],["Stations",c.branches.length,"Configured locations",()=>select("stations")]]));
    const col=N("div",undefined,"columns"),p=panel("Attendance transaction trend","Daily event volume · not headcount"),q=panel("Station activity","Recorded biometric punches");p.append(bars(a.by_day));q.append(bars(a.by_station,true));col.append(p,q);add(col);
    const col2=N("div",undefined,"columns"),h=panel("Arrival / departure activity by hour","Raw punch volume, EAT"),v=panel("Verification codes","Device-reported codes; meaning must be validated");h.append(bars(a.by_hour));v.append(bars(a.by_verification,true));col2.append(h,v);add(col2);
-   const info=panel("Attendance policy status","Data quality is shown honestly");info.append(N("p",a.notice));add(info);
+   add(contactPanel(c.devices));const info=panel("Attendance policy status","Data quality is shown honestly");info.append(N("p",a.notice));add(info);
  }else if(page==="attendance"){
    const rows=await data("attendance?"+params());const p=panel("Attendance transactions",rows.length+" recorded events in selected period");p.append(reportButtons("punches"),table(rows,punchCols));add(p)
  }else if(page==="employees"){
@@ -72,7 +85,7 @@ async function render(page,c){
      add(await monthlyReportView());
    const rows=await data("attendance?"+params());const p=panel("Attendance transaction report","GAZ-branded PDF or structured CSV. Uses selected filters.");p.append(reportButtons("punches"),table(rows,punchCols));add(p);const r=panel("Shift roster report","Assigned employees, department, station and shift times");r.append(reportButtons("roster"));add(r)
  }else if(page==="devices"){
-   const p=panel("Registered attendance devices","Access-only devices are excluded from attendance integration.");p.append(table(c.devices,[["label","Device"],["model","Model"],["serial_number","Serial"],["enabled","Enabled"],["last_seen_at","Last observed",r=>fmtDate(r.last_seen_at)]]));add(p);const r=panel("Pilot connection status","Physical scanner sync and BioTime are separate integration jobs; this workspace displays registered device metadata.");r.append(N("p","No device settings are changed from this dashboard. An always-available authorized connector is required for production synchronization."));add(r)
+   const p=panel("Registered attendance devices","Access-only devices are excluded from attendance integration.");p.append(table(c.devices,[["label","Device"],["model","Model"],["serial_number","Serial"],["enabled","Enabled"],["last_seen_at","Last observed",r=>fmtDate(r.last_seen_at)]]));add(p);add(contactPanel(c.devices));const r=panel("Synchronization and recovery","The collector retries unavailable gateways. Original device timestamps are retained.");r.append(N("p","A recent backend contact is not proof of complete attendance coverage. Unverified punch directions and missing employee identities require review before compliance decisions."));add(r)
  }else if(page==="exceptions"){
    const rows=await data("exceptions");const p=panel("Unresolved attendance events","A scanner PIN alone is not a verified employee identity.");p.append(table(rows,[["device","Device"],["device_pin","PIN"],["punches","Records"],["latest","Latest",r=>fmtDate(r.latest)]]));add(p);
    const m=panel("Link employee to device identity","Confirm the official employee and exact device PIN before creating a mapping. Does not silently rewrite historical events.");if(c.employees.some(x=>x.active)&&c.devices.length)m.append(form([["employee_id","Employee","select",selections(c.employees.filter(x=>x.active),x=>x.employee_number+" · "+x.full_name)],["device_id","Device","select",selections(c.devices,x=>x.label)],["pin","Scanner PIN","text"]],v=>api("mappings","POST",v),"Link identity"));else m.append(empty("Register devices and employees before mapping identities."));add(m)
@@ -100,6 +113,7 @@ $("refresh").onclick=()=>load(true);$("apply").onclick=()=>load();
 $("menu").onclick=()=>{if(innerWidth<=760)document.body.classList.toggle("nav-open");else document.body.classList.toggle("side-hidden")};
 $("global-search").addEventListener("keydown",e=>{if(e.key==="Enter")select("employees")});
 setInterval(()=>{if(appState.ready&&appState.page==="attendance"&&!appState.busy&&!document.hidden)load()},15000);
+setInterval(()=>{if(appState.ready&&["overview","analytics","devices"].includes(appState.page)&&!appState.busy&&!document.hidden)load(true)},60000);
 (async()=>{
  const url=new URL(location.href),errorCode=url.searchParams.get("error");
  if(errorCode){url.searchParams.delete("error");history.replaceState(history.state,"",url.href);}

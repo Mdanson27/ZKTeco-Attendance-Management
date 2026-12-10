@@ -45,3 +45,18 @@ assert.equal((await run('/api/gaz/monthly-report/settings',{method:'POST',header
 assert.equal((await run('/api/gaz/monthly-report/preview/pdf',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,405);
 assert.equal((await run('/api/gaz/monthly-report/private',{headers:{Authorization:'Bearer test-token'}})).status,404);
 console.log('41 gateway checks passed');
+// Exercise the exact production contact classifier, with a fixed clock.
+const {readFileSync}=await import("node:fs");
+const {runInNewContext}=await import("node:vm");
+const workspace=readFileSync(new URL("./public/workspace/app.js",import.meta.url),"utf8");
+const contactCode=workspace.slice(workspace.indexOf("const CONTACT_WINDOW_MS="),workspace.indexOf("const contactCols="));
+const classify=runInNewContext(contactCode+"\ncontactStatus");
+const now=Date.parse("2026-01-01T12:00:00Z");
+const enabled={enabled:true};
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T11:40:00Z"},now),"Recent contact");
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T11:39:59Z"},now),"Contact stale");
+assert.equal(classify(enabled,now),"No contact recorded");
+assert.equal(classify({...enabled,last_seen_at:"invalid"},now),"Timestamp needs review");
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T12:02:00Z"},now),"Timestamp needs review");
+assert.equal(classify({enabled:false,last_seen_at:"2026-01-01T12:00:00Z"},now),"Disabled");
+console.log("6 scanner contact checks passed");
