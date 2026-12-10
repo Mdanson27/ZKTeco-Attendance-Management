@@ -29,5 +29,5 @@ function onboardingView(c){
    const v=await(await api("onboarding/commit","POST",snapshot)).json();snapshot=null;status.textContent=v.created+" employees registered.";await load(true);
  },"primary");commit.disabled=true;
  const reset=()=>{revision++;snapshot=null;commit.disabled=true;result.replaceChildren();status.textContent="Validate the current file before registering.";};
- file.onchange=reset;check.onchange=reset;p.append(label,attest,preview,commit,status,result);return p;
+ file.onchange=reset;check.onchange=reset;const controls=N("div",undefined,"onboarding-controls"),buttons=N("div",undefined,"actions");buttons.append(preview,commit);controls.append(label,attest,buttons,status);p.append(controls,result);return p;
 }

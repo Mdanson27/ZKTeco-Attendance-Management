@@ -45,3 +45,32 @@ assert.equal((await run('/api/gaz/monthly-report/settings',{method:'POST',header
 assert.equal((await run('/api/gaz/monthly-report/preview/pdf',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,405);
 assert.equal((await run('/api/gaz/monthly-report/private',{headers:{Authorization:'Bearer test-token'}})).status,404);
 console.log('41 gateway checks passed');
+// Exercise the exact production contact classifier, with a fixed clock.
+const {readFileSync}=await import("node:fs");
+const {runInNewContext}=await import("node:vm");
+const workspace=readFileSync(new URL("./public/workspace/app.js",import.meta.url),"utf8");
+const contactCode=workspace.slice(workspace.indexOf("const CONTACT_WINDOW_MS="),workspace.indexOf("const contactCols="));
+const classify=runInNewContext(contactCode+"\ncontactStatus");
+const now=Date.parse("2026-01-01T12:00:00Z");
+const enabled={enabled:true};
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T11:40:00Z"},now),"Recent contact");
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T11:39:59Z"},now),"Contact stale");
+assert.equal(classify(enabled,now),"No contact recorded");
+assert.equal(classify({...enabled,last_seen_at:"invalid"},now),"Timestamp needs review");
+assert.equal(classify({...enabled,last_seen_at:"2026-01-01T12:02:00Z"},now),"Timestamp needs review");
+assert.equal(classify({enabled:false,last_seen_at:"2026-01-01T12:00:00Z"},now),"Disabled");
+console.log("6 scanner contact checks passed");
+
+const presentation=workspace.slice(workspace.indexOf("function staffId("),workspace.indexOf("const empCols="));
+const fmt=runInNewContext(presentation+"\n({staffId,stationName,scannerName,eventName,eventStatus})");
+assert.equal(fmt.staffId("PILOT-HO-43"),"HO-43");
+assert.equal(fmt.staffId("PILOT-SS-8"),"SR-08");
+assert.equal(fmt.staffId("PILOT-AS-10"),"AS-10");
+assert.equal(fmt.staffId("OFFICIAL-77"),"OFFICIAL-77");
+assert.equal(fmt.stationName("GAZ Bugolobi-Service Bay"),"Auto Shop");
+assert.equal(fmt.stationName("Silver Springs"),"Staff Room");
+assert.equal(fmt.eventName("unresolved"),"Attendance captured");
+assert.equal(fmt.eventName("check_out"),"Clock out");
+assert.equal(fmt.eventStatus({employee_id:"1",full_name:"Example",interpretation:"unresolved"}),"Verification pending");
+assert.equal(fmt.eventStatus({interpretation:"check_in"}),"Identity pending");
+console.log("10 presentation checks passed");

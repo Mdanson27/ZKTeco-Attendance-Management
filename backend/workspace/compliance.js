@@ -35,7 +35,7 @@ async function complianceView(c){
   }catch(e){notices.append(N("p","Automatic reminder status is unavailable. The review and approval workflows below remain available."));}
   f.append(notices);
   f.append(metricCards([["Pending reviews",v.incidents.filter(r=>r.status==="pending").length,"Verify attendance before counting"],["Warnings ready",v.queue.length,"Awaiting HR approval"],["Approved",v.warnings.filter(r=>r.status==="approved").length,"Awaiting dispatch"],["SMTP accepted",v.warnings.filter(r=>r.status==="sent").length,"Not proof of inbox delivery"]]));
-  const policy=panel("Compliance policy","Separate monthly counters: "+v.thresholds.late+" late arrivals / "+v.thresholds.absence+" absences. Only reviewed unexcused incidents count.");
+  if(!c.employees.some(e=>e.active)||!c.shifts.length)f.append(N("div","Compliance is not ready: HR-confirmed active staff and assigned shifts are required. Zero warnings does not establish full attendance.","readiness-note"));const policy=panel("Compliance policy","Separate monthly counters: "+v.thresholds.late+" late arrivals / "+v.thresholds.absence+" absences. Only reviewed unexcused incidents count.");
   policy.append(N("p","Refresh detects candidates for the selected date range across all stations and departments. Missing punches are not proof of absence."),button("Refresh attendance exceptions",async()=>{await api("compliance/refresh","POST",{start:$("start").value,end:$("end").value});await load()},"primary"),N("p",v.smtp_enabled?"Dispatch enabled; confirm each approved warning.":"Email dispatch disabled. Approvals are saved but no email will be sent."));f.append(policy);
   const review=panel("Departmental review","Review candidate dates and record explanations; original device records are preserved.");
   review.id="compliance-review";
@@ -56,7 +56,7 @@ async function complianceView(c){
     if(r.status==="approved"&&v.smtp_enabled)a.append(button("Send approved email",async()=>{if(!confirm("Send this approved warning to "+r.recipient+"?"))return;await api("compliance/send/"+r.id,"POST",{});await load()},"primary"));return a;
   }]]));f.append(sent);
   const contacts=panel("Employee email directory","Enter only a verified work email. No address is inferred from a name.");
-  if(c.employees.length)contacts.append(form([["employee_id","Employee","select",selections(c.employees,x=>x.employee_number+" / "+x.full_name)],["email","Verified email","email"]],x=>api("compliance/contact","POST",x),"Save email"));f.append(contacts);
+  if(c.employees.length)contacts.append(form([["employee_id","Employee","select",selections(c.employees,x=>staffId(x.employee_number)+" / "+x.full_name)],["email","Verified email","email"]],x=>api("compliance/contact","POST",x),"Save email"));f.append(contacts);
   const hod=panel("Head of Department access","Grant a verified Google email access only to the selected department's exception review portal.");
   const link=N("a","Open HOD review portal");link.href="/workspace/hod";hod.append(link);
   if(c.departments.length)hod.append(form([["department_id","Department","select",selections(c.departments,x=>x.name)],["email","HOD Google email","email"]],x=>api("compliance/hod-grant","POST",x),"Grant access"));
