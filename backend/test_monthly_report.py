@@ -102,3 +102,13 @@ def test_dispatch_claim_before_send_and_no_duplicate(monkeypatch):
     assert delivery.send_monthly(now)=="processed"
     assert events==[delivery.PREFIX+"sending","smtp",delivery.PREFIX+"uncertain"]
     assert delivery.send_monthly(now)=="nothing_due"
+
+def test_individual_register():
+    rows,start,end,issue=sample()
+    one=[r for r in rows if r["employee_id"]=="0"]
+    one[0].update(status_code="C",scan_count=2,first_scan="08:03",last_scan="17:08")
+    t=report.totals(one)
+    assert t["observed_unrostered"]==1
+    assert t["scheduled"]==t["present"]+t["absent"]+t["leave"]+t["pending"]
+    pdf=report.employee_pdf_bytes(one,start,end,issue)
+    assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type /Page\b",pdf))==1

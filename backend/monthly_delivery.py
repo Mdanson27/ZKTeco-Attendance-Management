@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from .gaz import TZ, safe
 from .gaz_auth import GAZ_ORG, gaz_subject
 from .compliance import hr, email_address
-from .monthly_report import cycle, collect, totals, pdf_bytes, csv_bytes
+from .monthly_report import cycle, collect, totals, pdf_bytes, csv_bytes, employee_pdf_bytes
 
 router=APIRouter(prefix="/api/gaz/monthly-report")
 SYSTEM="system:monthly-report"
@@ -109,7 +109,7 @@ def preview(fmt:str,start:date|None=None,end:date|None=None,branch:UUID|None=Non
             a,b=(start,end) if start is not None else cycle(issue)
             rows=collect(cur,org,a,b,branch,department,employee)
         scope="Selected employee / station / department filters" if any((branch,department,employee)) else "All stations and departments"
-        content=pdf_bytes(rows,a,b,datetime.now(TZ).date(),scope=scope) if fmt=="pdf" else csv_bytes(rows,a,b)
+        content=(employee_pdf_bytes(rows,a,b,datetime.now(TZ).date()) if employee else pdf_bytes(rows,a,b,datetime.now(TZ).date(),scope=scope)) if fmt=="pdf" else csv_bytes(rows,a,b)
         return Response(content,media_type="application/pdf" if fmt=="pdf" else "text/csv; charset=utf-8",headers={"Content-Disposition":f'attachment; filename="GAZ-attendance-{a}-{b}.{fmt}"',"Cache-Control":"no-store"})
     return safe(run)
 

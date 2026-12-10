@@ -67,10 +67,13 @@ def collect(cur,org,start,end,branch=None,department=None,employee=None):
     for day in days(start,end):
         for s in timesheet_data(None,day,day,session_factory=lambda:nullcontext((cur,org,{}))):
             by[(str(s["employee_id"]),day)].append(s)
-    observed=Counter(); unlinked=Counter()
+    observed=Counter(); unlinked=Counter(); scans=defaultdict(list)
     for day in days(start,end):
         for r in report_data(None,day,day,branch,department,employee,session_factory=lambda:nullcontext((cur,org,{}))):
-            if r.get("employee_id"):observed[(str(r["employee_id"]),day)]+=1
+            if r.get("employee_id"):
+                key=(str(r["employee_id"]),day)
+                observed[key]+=1
+                scans[key].append(r["occurred_at"])
             else:unlinked[display_station(r["branch"])]+=1
     rows=ReportRows();rows.unlinked=unlinked
     for e in staff:
@@ -88,7 +91,9 @@ def collect(cur,org,start,end,branch=None,department=None,employee=None):
               station=display_station(e["branch"]),department=e["department"] or "Unassigned",date=day,scheduled=bool(ss),
               shift_start=joined("starts_at",lambda t:t.strftime("%H:%M")),shift_end=joined("ends_at",lambda t:t.strftime("%H:%M")),
               time_in=joined("first_in",clock),time_out=joined("last_out",clock),worked_minutes=worked//60 if known else None,
-              late_minutes=late//60 if any(s.get("late_seconds") is not None for s in ss) else None,status_code=code,review_note=note))
+              late_minutes=late//60 if any(s.get("late_seconds") is not None for s in ss) else None,status_code=code,review_note=note,
+              scan_count=observed[(str(e["id"]),day)],first_scan=clock(min(scans[(str(e["id"]),day)])) if scans[(str(e["id"]),day)] else "",
+              last_scan=clock(max(scans[(str(e["id"]),day)])) if scans[(str(e["id"]),day)] else ""))
     return rows
 
 def display_staff(value):
@@ -115,14 +120,14 @@ def grouped(rows,key):
 
 def hours(n):return f"{n//60:,}h {n%60:02d}m"
 def csv_bytes(rows,start,end):
-    fields=["record_type","staff_number","employee_name","station","department","period_start","period_end","date","scheduled","shift_start","shift_end","time_in","time_out","worked_minutes","late_minutes","status","status_code","review_note","monthly_scheduled","monthly_present","monthly_on_time","monthly_late","monthly_absent","monthly_authorized_exception","monthly_pending","monthly_not_rostered","monthly_verified_rate","monthly_worked_minutes","monthly_late_minutes"]
+    fields=["record_type","staff_number","employee_name","station","department","period_start","period_end","date","scheduled","shift_start","shift_end","time_in","time_out","worked_minutes","late_minutes","status","status_code","review_note","scan_count","first_scan","last_scan","monthly_scheduled","monthly_present","monthly_on_time","monthly_late","monthly_absent","monthly_authorized_exception","monthly_pending","monthly_not_rostered","monthly_verified_rate","monthly_worked_minutes","monthly_late_minutes"]
     out=io.StringIO(newline="");writer=csv.DictWriter(out,fieldnames=fields);writer.writeheader()
     for _,rs in grouped(rows,"employee_id").items():
         t=totals(rs);first=rs[0];base={k:first[k] for k in ("staff_number","employee_name","station","department")};base.update(period_start=start,period_end=end)
         def put(row):writer.writerow({k:csv_cell(str(v)) if isinstance(v,str) else v for k,v in row.items()})
         put(dict(base,record_type="EMPLOYEE_SUMMARY",monthly_scheduled=t["scheduled"],monthly_present=t["present"],monthly_on_time=t["on_time"],monthly_late=t["late"],monthly_absent=t["absent"],monthly_authorized_exception=t["leave"],monthly_pending=t["pending"],monthly_not_rostered=t["rest"],monthly_verified_rate=t["rate"],monthly_worked_minutes=t["worked_minutes"],monthly_late_minutes=t["late_minutes"]))
         for r in rs:
-            put(dict(base,record_type="DAILY_DETAIL",date=r["date"],scheduled="Yes" if r["scheduled"] else "No",shift_start=r["shift_start"],shift_end=r["shift_end"],time_in=r["time_in"],time_out=r["time_out"],worked_minutes=r["worked_minutes"],late_minutes=r["late_minutes"],status=STATUS[r["status_code"]],status_code=r["status_code"],review_note=r["review_note"]))
+            put(dict(base,record_type="DAILY_DETAIL",date=r["date"],scheduled="Yes" if r["scheduled"] else "No",shift_start=r["shift_start"],shift_end=r["shift_end"],time_in=r["time_in"],time_out=r["time_out"],worked_minutes=r["worked_minutes"],late_minutes=r["late_minutes"],status=STATUS[r["status_code"]],status_code=r["status_code"],review_note=r["review_note"],scan_count=r.get("scan_count"),first_scan=r.get("first_scan"),last_scan=r.get("last_scan")))
     return out.getvalue().encode("utf-8-sig")
 
 def pdf_bytes(rows,start,end,issue,*,compact=True,scope="All stations and departments"):
@@ -223,3 +228,60 @@ def pdf_bytes(rows,start,end,issue,*,compact=True,scope="All stations and depart
             table(x,y-20,width,["Date","Start","End","In","Out","Work m","Late m","Status"],records,[11,13,13,13,13,12,11,10],10.7,6.8)
         finish()
     c.save();return buf.getvalue()
+
+
+def employee_pdf_bytes(rows,start,end,issue):
+    """Individual register; observed scan bounds are not treated as clock directions."""
+    buf=io.BytesIO()
+    W,H=landscape(A4)
+    c=canvas.Canvas(buf,pagesize=(W,H))
+    c.setTitle("GAZ Employee Daily Attendance Register")
+    m=30
+    def text(x,y,value,size=8,bold=False,color=INK):
+        c.setFont("Helvetica-Bold" if bold else "Helvetica",size)
+        c.setFillColor(HexColor(color))
+        c.drawString(x,y,str(value))
+    def rect(x,y,w,h,color):
+        c.setFillColor(HexColor(color));c.rect(x,y,w,h,fill=1,stroke=0)
+    groups=list(grouped(rows,"employee_id").values()) or [[]]
+    page=0
+    total=sum(max(1,(len(rs)+30)//31) for rs in groups)
+    for rs in groups:
+        batches=[rs[i:i+31] for i in range(0,len(rs),31)] or [[]]
+        for batch in batches:
+            page+=1
+            rect(0,H-7,W,7,ORANGE)
+            logo=Path(__file__).parent/"workspace"/"gaz-logo.webp"
+            if logo.exists():c.drawImage(ImageReader(str(logo)),m,H-59,46,42,preserveAspectRatio=True,mask="auto")
+            text(m+55,H-30,"GAZ  |  WORKFORCE OS",17,True,NAVY)
+            text(m+55,H-44,"WORKFORCE INTELLIGENCE / EMPLOYEE ATTENDANCE",8,True,MUTED)
+            text(W-206,H-30,"CONFIDENTIAL EMPLOYEE REPORT",8,True,NAVY)
+            text(m,H-82,"Employee daily attendance register",20,True,NAVY)
+            text(m,H-98,f"{start:%d %b %Y} - {end:%d %b %Y} | EAT | Generated {issue:%d %b %Y}",8,False,MUTED)
+            if rs:
+                f=rs[0];a=totals(rs)
+                text(m,H-117,f'{f["staff_number"]} | {f["employee_name"]}',12,True,NAVY)
+                text(m,H-130,f'{f["station"]} / {f["department"]} | Present {a["present"]} | Late {a["late"]} | Confirmed absent {a["absent"]} | Pending {a["pending"]} | Scan without roster {a["observed_unrostered"]}',8,False,MUTED)
+            else:text(m,H-117,"No employee records match the selection.",11,True,NAVY)
+            headers=["Date","Day","Clock in","Clock out","Net min","Late min","First scan","Last scan","Scans","Status"]
+            widths=[68,45,65,65,57,57,67,67,47,(W-2*m)-538]
+            y=H-143;rh=11.5
+            rect(m,y-rh,W-2*m,rh,NAVY);x=m
+            for h,w in zip(headers,widths):text(x+4,y-rh+3,h,7.2,True,"#ffffff");x+=w
+            y-=rh
+            for i,r in enumerate(batch):
+                rect(m,y-rh,W-2*m,rh,PALE if i%2 else "#ffffff")
+                vals=[r["date"].strftime("%d %b %Y"),r["date"].strftime("%a"),r["time_in"] or "-",r["time_out"] or "-",r["worked_minutes"],r["late_minutes"],r.get("first_scan") or "-",r.get("last_scan") or "-",r.get("scan_count"),STATUS[r["status_code"]]]
+                x=m
+                for j,(v,w) in enumerate(zip(vals,widths)):
+                    if j==9:rect(x,y-rh,w,rh,COLORS[r["status_code"]])
+                    text(x+4,y-rh+3,"-" if v is None else v,7.2,j==9,"#ffffff" if j==9 else INK)
+                    x+=w
+                y-=rh
+            text(m,61,"First/last scan = observed bounds, not confirmed clock-in/out. Blank time/hours means unavailable.",8,False,MUTED)
+            text(m,48,"No roster or incomplete coverage is not proof of absence. Authorized exceptions are not necessarily leave.",8,False,MUTED)
+            text(m,23,"CONFIDENTIAL | Powered by AutoMinds Africa Limited",8,False,MUTED)
+            text(W-78,23,f"{page:02d} / {total:02d}",8,True,NAVY)
+            c.showPage()
+    c.save()
+    return buf.getvalue()
