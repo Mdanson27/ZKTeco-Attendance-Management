@@ -1,0 +1,23 @@
+[Unit]
+Description=GAZ attendance collector
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gaz-collector
+Group=gaz-collector
+WorkingDirectory=/opt/gaz-collector
+EnvironmentFile=/etc/gaz-collector/collector.env
+StateDirectory=gaz-collector
+ExecStart=/opt/gaz-collector/.venv/bin/python -m collector.collector
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
