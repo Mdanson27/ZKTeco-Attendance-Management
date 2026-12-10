@@ -6,6 +6,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import urlsplit, urlencode
 from urllib.request import Request, build_opener
+from urllib.error import HTTPError
 from .collector import NoRedirect
 
 PATH="/iclock/api/transactions/"
@@ -20,7 +21,11 @@ def validate_config(d):
     ip=ipaddress.ip_address(u.hostname)
     if ip not in ipaddress.ip_network("100.64.0.0/10"):
         raise ValueError("BioTime must use an authorized Tailscale IP")
-    if not os.environ[d["api_token_env"]].strip():
+    auth_fields=("api_username_env","api_password_env")
+    if any(d.get(k) for k in auth_fields):
+        if not all(d.get(k) and os.environ.get(d[k],"").strip() for k in auth_fields):
+            raise ValueError("Complete BioTime service credentials required")
+    elif not os.environ.get(d["api_token_env"],"").strip():
         raise ValueError("BioTime token required")
     return base
 
@@ -43,9 +48,35 @@ def parse_row(row,serial):
     work="" if work is None else str(work)
     return SimpleNamespace(user_id=pin,timestamp=stamp,punch=codes[0],status=codes[1],work_code=work)
 
-def capture_biotime(d,fetch_page=fetch):
+def authenticate(base,username,password):
+    req=Request(base+"/api-token-auth/",data=json.dumps({"username":username,"password":password}).encode(),headers={"Content-Type":"application/json","Accept":"application/json"},method="POST")
+    with build_opener(NoRedirect()).open(req,timeout=30) as r:
+        data=r.read(65537)
+    if len(data)>65536:raise ValueError("BioTime authentication response too large")
+    token=json.loads(data)["token"]
+    if not isinstance(token,str) or not token.strip() or len(token)>4096 or any(ord(c)<33 or ord(c)>126 for c in token):
+        raise ValueError("Invalid BioTime token")
+    return token
+
+def capture_biotime(d,fetch_page=fetch,login=authenticate):
     base=validate_config(d)
-    token=os.environ[d["api_token_env"]]
+    token_env=d["api_token_env"]
+    token=os.environ.get(token_env,"")
+    def renew():
+        return login(base,os.environ[d["api_username_env"]],os.environ[d["api_password_env"]])
+    if not token:
+        token=renew()
+        os.environ[token_env]=token
+    try:
+        return _snapshot(d,base,token,fetch_page)
+    except HTTPError as e:
+        if e.code!=401 or not d.get("api_username_env"):raise
+        # Refresh once and restart pagination from page one.
+        token=renew()
+        os.environ[token_env]=token
+        return _snapshot(d,base,token,fetch_page)
+
+def _snapshot(d,base,token,fetch_page):
     query=urlencode({"page":1,"page_size":100})
     seen_queries=set();seen_ids=set();expected=None;rows=[];total=0
     for _ in range(MAX_PAGES):
