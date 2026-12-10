@@ -1,0 +1,11 @@
+FROM tailscale/tailscale:stable AS tailscale
+FROM python:3.12-slim
+COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscale
+COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
+COPY --from=tailscale /usr/local/bin/containerboot /usr/local/bin/containerboot
+WORKDIR /app
+COPY collector/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY collector /app/collector
+ENV PYTHONUNBUFFERED=1 TS_USERSPACE=true TS_SOCKS5_SERVER=127.0.0.1:1055 TS_STATE_DIR=/data/tailscale TS_HOSTNAME=gaz-demo-collector TS_EXTRA_ARGS=--accept-routes GAZ_COLLECTOR_STATE=/data/queue
+CMD ["python","-u","-m","collector.railway_start"]
