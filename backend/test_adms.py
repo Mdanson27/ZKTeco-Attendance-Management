@@ -44,3 +44,14 @@ def test_upload_dispatch(client):
 
 def test_oversize(client):
     assert client.post("/iclock/cdata?SN=TEST01&table=ATTLOG",headers={"X-Device-Token":TOKEN},content=b"x"*(MAX_BODY+1)).status_code==413
+
+def test_collector_credentials_are_separate(client,monkeypatch):
+    monkeypatch.setenv("GAZ_COLLECTOR_REGISTRY",json.dumps({"K40":{"organization_id":ORG,"token_sha256":hashlib.sha256(TOKEN.encode()).hexdigest()}}))
+    headers={"X-Device-Token":TOKEN}
+    assert client.get("/collector/heartbeat?SN=TEST01",headers=headers).status_code==403
+    assert client.get("/iclock/getrequest?SN=K40",headers=headers).status_code==403
+    assert client.get("/collector/heartbeat?SN=K40").status_code==403
+    with patch("backend.receiver.transact",return_value="OK: 1") as store:
+        r=client.post("/collector/attlog?SN=K40",headers=headers,content=BODY)
+        assert r.status_code==200 and r.text=="OK: 1"
+        store.assert_called_once_with("K40",ORG,"upload",BODY,collector=True)

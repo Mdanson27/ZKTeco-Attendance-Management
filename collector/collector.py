@@ -60,9 +60,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def request(url,serial,token,lines=None):
-    path="/iclock/getrequest" if lines is None else "/iclock/cdata"
+    path="/collector/heartbeat" if lines is None else "/collector/attlog"
     params={"SN":serial}
-    if lines is not None:params["table"]="ATTLOG"
     data=None if lines is None else ("\n".join(lines)+"\n").encode()
     req=urllib.request.Request(url+path+"?"+urllib.parse.urlencode(params),data=data,headers={"X-Device-Token":token,"Content-Type":"text/plain; charset=utf-8"})
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=30) as res:
@@ -82,8 +81,12 @@ def flush(db,url,serial,token,send=request):
 
 def capture_snapshot(d,zk_factory=None):
     if zk_factory is None:
-        from zk import ZK
-        zk_factory=ZK
+        if d.get("framed_tcp"):
+            from .framed_tcp import FramedZK
+            zk_factory=FramedZK
+        else:
+            from zk import ZK
+            zk_factory=ZK
     zk=zk_factory(d["host"],port=int(d.get("port",4370)),timeout=45,password=int(os.environ[d["com_key_env"]]),force_udp=False,ommit_ping=True)
     conn=zk.connect()
     try:
@@ -120,7 +123,8 @@ def worker(d,url,root,stop,once=False):
         while not stop.is_set():
             try:
                 # Only upload genuinely captured records, never generated demo events.
-                flush(db,url,serial,token)
+                try:flush(db,url,serial,token)
+                except Exception as exc:LOG.warning("%s pending delivery (%s)",serial,type(exc).__name__)
                 records=capture_snapshot(d)
                 enqueue(db,serial,records)
                 sent=flush(db,url,serial,token)
