@@ -8,12 +8,12 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.colors import HexColor
 from reportlab.lib.utils import ImageReader
-from .gaz import TZ, timesheet_data
+from .gaz import TZ, timesheet_data, report_data
 from .dashboard import csv_cell
 
 NAVY="#28266c"; ORANGE="#e88e21"; INK="#20243b"; MUTED="#596479"; PALE="#f0f2f7"; LINE="#dce1ea"
-STATUS={"P":"Present on time","L":"Present late","A":"Confirmed absent","V":"Authorized exception","U":"Pending verification","O":"Not rostered"}
-COLORS={"P":"#146c52","L":"#99520a","A":"#a52a32","V":"#37549d","U":"#704c92","O":"#64748b"}
+STATUS={"P":"Present on time","L":"Present late","A":"Confirmed absent","V":"Authorized exception","U":"Pending verification","O":"Not rostered","C":"Scan recorded; not rostered"}
+COLORS={"P":"#146c52","L":"#99520a","A":"#a52a32","V":"#37549d","U":"#704c92","O":"#64748b","C":"#326b88"}
 
 def cycle(issue):
     # Delivery day is 21; retain approved sample's 20th through 19th cycle.
@@ -47,11 +47,16 @@ def classify(shifts,reviews):
         return "U","; ".join(dict.fromkeys(notes+["Mixed or unresolved shift outcomes"]))
     return ("L" if "L" in codes else codes[0]),"; ".join(dict.fromkeys(notes))
 
-def collect(cur,org,start,end):
+class ReportRows(list):
+    def __init__(self):
+        super().__init__()
+        self.unlinked=Counter()
+
+def collect(cur,org,start,end,branch=None,department=None,employee=None):
     cur.execute("""SELECT e.id,e.employee_number,e.full_name,e.active,b.name AS branch,d.name AS department
        FROM attendance.employees e JOIN attendance.branches b ON (e.organization_id,e.branch_id)=(b.organization_id,b.id)
        LEFT JOIN attendance.departments d ON (e.organization_id,e.department_id)=(d.organization_id,d.id)
-       WHERE e.organization_id=%s ORDER BY e.employee_number,e.id""",(org,))
+       WHERE e.organization_id=%s AND (%s::uuid IS NULL OR e.branch_id=%s) AND (%s::uuid IS NULL OR e.department_id=%s) AND (%s::uuid IS NULL OR e.id=%s) ORDER BY e.employee_number,e.id""",(org,branch,branch,department,department,employee,employee))
     staff=cur.fetchall()
     if len(staff)>2000:raise ValueError("Monthly report exceeds 2000 employees")
     cur.execute("""SELECT assignment_id,kind,status FROM attendance.compliance_incidents
@@ -62,27 +67,45 @@ def collect(cur,org,start,end):
     for day in days(start,end):
         for s in timesheet_data(None,day,day,session_factory=lambda:nullcontext((cur,org,{}))):
             by[(str(s["employee_id"]),day)].append(s)
-    rows=[]
+    observed=Counter(); unlinked=Counter()
+    for day in days(start,end):
+        for r in report_data(None,day,day,branch,department,employee,session_factory=lambda:nullcontext((cur,org,{}))):
+            if r.get("employee_id"):observed[(str(r["employee_id"]),day)]+=1
+            else:unlinked[display_station(r["branch"])]+=1
+    rows=ReportRows();rows.unlinked=unlinked
     for e in staff:
         # Include active staff and inactive staff with a roster in this period.
-        if not e["active"] and not any((str(e["id"]),d) in by for d in days(start,end)):continue
+        if employee is None and not e["active"] and not any((str(e["id"]),d) in by or (str(e["id"]),d) in observed for d in days(start,end)):continue
         for day in days(start,end):
             ss=by[(str(e["id"]),day)]
             code,note=classify(ss,reviews)
+            if not ss and observed[(str(e["id"]),day)]:code,note="C","Linked scanner activity; no approved roster or attendance classification"
             def joined(key,fn=str):return " / ".join(fn(s[key]) for s in ss if s.get(key) is not None)
             worked=sum(s["worked_seconds"] for s in ss if s.get("worked_seconds") is not None)
             known=bool(ss) and all(s.get("worked_seconds") is not None for s in ss)
             late=sum(s.get("late_seconds") or 0 for s in ss)
-            rows.append(dict(employee_id=str(e["id"]),staff_number=e["employee_number"],employee_name=e["full_name"],
-              station=e["branch"],department=e["department"] or "Unassigned",date=day,scheduled=bool(ss),
+            rows.append(dict(employee_id=str(e["id"]),staff_number=display_staff(e["employee_number"]),employee_name=display_name(e["full_name"]),
+              station=display_station(e["branch"]),department=e["department"] or "Unassigned",date=day,scheduled=bool(ss),
               shift_start=joined("starts_at",lambda t:t.strftime("%H:%M")),shift_end=joined("ends_at",lambda t:t.strftime("%H:%M")),
               time_in=joined("first_in",clock),time_out=joined("last_out",clock),worked_minutes=worked//60 if known else None,
               late_minutes=late//60 if any(s.get("late_seconds") is not None for s in ss) else None,status_code=code,review_note=note))
     return rows
 
+def display_staff(value):
+    parts=(value or "").split("-")
+    if len(parts)==3 and parts[0]=="PILOT" and parts[1] in ("HO","SS","SR","AS") and parts[2].isdigit():
+        return ("SR" if parts[1]=="SS" else parts[1])+"-"+parts[2].zfill(2)
+    return value
+
+def display_name(value):
+    return "Name not registered" if not value or value.strip().isdigit() else value
+
+def display_station(value):
+    return {"Silver Springs":"Staff Room","GAZ Bugolobi-Service Bay":"Auto Shop"}.get(value,value)
+
 def totals(rows):
     c=Counter(r["status_code"] for r in rows); p=c["P"]+c["L"]; a=c["A"]; n=p+a
-    return dict(employees=len({r["employee_id"] for r in rows}),scheduled=p+a+c["V"]+c["U"],present=p,on_time=c["P"],late=c["L"],absent=a,leave=c["V"],pending=c["U"],rest=c["O"],
+    return dict(employees=len({r["employee_id"] for r in rows}),scheduled=p+a+c["V"]+c["U"],present=p,on_time=c["P"],late=c["L"],absent=a,leave=c["V"],pending=c["U"],rest=c["O"]+c["C"],observed_unrostered=c["C"],
       rate=f"{100*p/n:.1f}%" if n else "N/A",worked_minutes=sum(r["worked_minutes"] or 0 for r in rows),late_minutes=sum(r["late_minutes"] or 0 for r in rows))
 
 def grouped(rows,key):
@@ -102,16 +125,16 @@ def csv_bytes(rows,start,end):
             put(dict(base,record_type="DAILY_DETAIL",date=r["date"],scheduled="Yes" if r["scheduled"] else "No",shift_start=r["shift_start"],shift_end=r["shift_end"],time_in=r["time_in"],time_out=r["time_out"],worked_minutes=r["worked_minutes"],late_minutes=r["late_minutes"],status=STATUS[r["status_code"]],status_code=r["status_code"],review_note=r["review_note"]))
     return out.getvalue().encode("utf-8-sig")
 
-def pdf_bytes(rows,start,end,issue):
+def pdf_bytes(rows,start,end,issue,*,compact=True,scope="All stations and departments"):
     buf=io.BytesIO(); W,H=landscape(A4); m=32; usable=W-2*m
     c=canvas.Canvas(buf,pagesize=(W,H)); c.setTitle("GAZ Monthly Attendance Management Report")
     groups=grouped(rows,"employee_id"); dates=days(start,end); t=totals(rows)
-    # Same five report sections as approved sample; paginate large workforces.
+    # Four management sections by default; optional individual register for separate exports.
     chunks=lambda seq,n:[seq[i:i+n] for i in range(0,len(seq),n)] or [[]]
-    employees=list(groups.values()); summary_pages=chunks(employees,17); matrix_pages=chunks(employees,19)
+    employees=list(groups.values()); summary_pages=chunks(employees,17); matrix_pages=chunks(employees,16)
     station=list(grouped(rows,"station").items()); dept=list(grouped(rows,"department").items())
     org_pages=chunks([("Station",k,v) for k,v in station]+[("Department",k,v) for k,v in dept],17)
-    detail_pages=chunks(employees,2)
+    detail_pages=[] if compact else chunks(employees,2)
     total_pages=1+len(summary_pages)+len(org_pages)+len(matrix_pages)+len(detail_pages); page=0
     def color(x):return HexColor(x)
     def text(x,y,s,size=9,bold=False,fill=INK,maxw=None):
@@ -130,7 +153,7 @@ def pdf_bytes(rows,start,end,issue):
         text(m+60,H-34,"GAZ  |  WORKFORCE OS",17,True,NAVY)
         text(m+60,H-49,"WORKFORCE INTELLIGENCE / MONTHLY REPORTING",8,True,MUTED)
         text(W-224,H-34,"CONFIDENTIAL MANAGEMENT REPORT",8,True,NAVY)
-        text(W-224,H-49,f"GAZ-MAR-{end:%Y-%m} | Scheduled {issue:%d %b %Y}",8,False,MUTED)
+        text(W-224,H-49,f"GAZ-MAR-{end:%Y-%m} | Report {issue:%d %b %Y}",8,False,MUTED)
         rule(H-75);text(m,H-98,section,9,True,ORANGE);text(m,H-124,title,23,True,NAVY)
         text(m,H-141,sub,8.4,False,MUTED,maxw=usable)
         rule(38);text(m,23,"CONFIDENTIAL | Powered by AutoMinds Africa Limited | EAT",8,False,MUTED)
@@ -147,7 +170,7 @@ def pdf_bytes(rows,start,end,issue):
             for val,w in zip(row,widths):text(xx+4,y-rowh+5,val if val is not None else "-",fs,False,INK,w-8);xx+=w
             y-=rowh
         return y
-    begin("01 / EXECUTIVE OVERVIEW","Monthly attendance report",f"{start:%d %b %Y} - {end:%d %b %Y} | Monthly cycle | All stations and departments")
+    begin("01 / EXECUTIVE OVERVIEW","Monthly attendance report",f"{start:%d %b %Y} - {end:%d %b %Y} | {scope} | EAT")
     metrics=[("Employees",t["employees"]),("Scheduled employee-days",t["scheduled"]),("Days present",t["present"]),("Days absent (confirmed)",t["absent"]),("Late arrivals (subset of present)",t["late"]),("Authorized exception days",t["leave"]),("Pending verification days",t["pending"]),("Verified attendance rate",t["rate"])]
     gap=10; bw=(usable-3*gap)/4
     for i,(label,value) in enumerate(metrics):
@@ -158,34 +181,38 @@ def pdf_bytes(rows,start,end,issue):
     for i,(k,v) in enumerate([("P",t["on_time"]),("L",t["late"]),("A",t["absent"]),("V",t["leave"]),("U",t["pending"])]):
         x=m+i*usable/5;rect(x,y-22,8,8,COLORS[k]);text(x+12,y-21,f"{STATUS[k]}: {v}",8,False,MUTED,usable/5-14)
     y-=52;rule(y);text(m,y-18,"Management attention",12,True,NAVY);text(m,y-36,f"{t['absent']} confirmed absence days; {t['pending']} pending. Recorded lateness: {hours(t['late_minutes'])}.",10)
-    text(m,y-52,f"Known recorded net work: {hours(t['worked_minutes'])}. Not rostered: {t['rest']} employee-days.",10)
+    text(m,y-52,f"Net work: {hours(t['worked_minutes']) if any(r['worked_minutes'] is not None for r in rows) else 'N/A'}. Not rostered: {t['rest']} days; scans recorded on {t['observed_unrostered']}.",10)
     text(m,y-69,"Verified rate = present / (present + confirmed absence); authorized exceptions and pending excluded.",8,False,MUTED)
     text(m,y-82,"No roster does not establish rest or absence. Hours are recorded, not payroll approval. Current station/department labels.",8,False,MUTED)
+    unlinked=getattr(rows,"unlinked",{})
+    text(m,y-99,"Unlinked scanner transactions excluded from employee totals: "+(str(sum(unlinked.values())) if not unlinked else "; ".join(f"{k}: {v}" for k,v in sorted(unlinked.items()))),8,True,MUTED,usable)
     finish()
     for batch in summary_pages:
         begin("02 / EMPLOYEE SUMMARY","Employee attendance performance","Late is a subset of present; authorized exceptions are not necessarily leave; not rostered is not confirmed rest.")
         records=[]
         for rs in batch:
-            f=rs[0];a=totals(rs);records.append([f["staff_number"],f["employee_name"],f["station"],f["department"],a["scheduled"],a["present"],a["on_time"],a["late"],a["absent"],a["leave"],a["pending"],a["rest"],a["rate"],hours(a["worked_minutes"])])
-        records.append(["TOTAL",str(t["employees"])+" employees","All","All",t["scheduled"],t["present"],t["on_time"],t["late"],t["absent"],t["leave"],t["pending"],t["rest"],t["rate"],hours(t["worked_minutes"])])
+            f=rs[0];a=totals(rs);records.append([f["staff_number"],f["employee_name"],f["station"],f["department"],a["scheduled"],a["present"],a["on_time"],a["late"],a["absent"],a["leave"],a["pending"],a["rest"],a["rate"],hours(a["worked_minutes"]) if any(r["worked_minutes"] is not None for r in rs) else "N/A"])
+        records.append(["TOTAL (all)",str(t["employees"])+" employees","All","All",t["scheduled"],t["present"],t["on_time"],t["late"],t["absent"],t["leave"],t["pending"],t["rest"],t["rate"],hours(t["worked_minutes"]) if any(r["worked_minutes"] is not None for r in rows) else "N/A"])
         table(m,H-157,usable,["Staff","Employee","Station","Dept.","Sched.","Present","On time","Late","Absent","Auth.","Pending","No roster","Rate","Net hours"],records,[7,17,10,12,6,6,6,5,6,5,6,7,7,10],18,7.4);finish()
     for batch in org_pages:
         begin("03 / ORGANIZATIONAL SUMMARY","Station & department analysis","Current organizational labels; each employee appears once in each grouping.")
         records=[]
         for typ,k,rs in batch:
-            a=totals(rs);records.append([typ,k,a["employees"],a["scheduled"],a["present"],a["late"],a["absent"],a["leave"],a["pending"],a["rest"],a["rate"],hours(a["worked_minutes"])])
+            a=totals(rs);records.append([typ,k,a["employees"],a["scheduled"],a["present"],a["late"],a["absent"],a["leave"],a["pending"],a["rest"],a["rate"],hours(a["worked_minutes"]) if any(r["worked_minutes"] is not None for r in rs) else "N/A"])
         table(m,H-157,usable,["Group","Scope","Staff","Sched.","Present","Late","Absent","Auth.","Pending","No roster","Rate","Net work"],records,[10,20,6,7,7,6,7,6,7,8,7,10],19,8);finish()
     for batch in matrix_pages:
-        begin("04 / CALENDAR REGISTER","Date-by-date attendance matrix","P Present | L Late | A Confirmed absent | V Authorized exception | U Pending | O Not rostered")
-        x=m; y=H-158; labelw=150; cellw=(usable-labelw)/len(dates);rect(x,y-18,usable,18,NAVY);text(x+4,y-12,"EMPLOYEE",8,True,"#ffffff")
-        for i,d in enumerate(dates):text(x+labelw+i*cellw+2,y-12,d.strftime("%d"),7,True,"#ffffff")
+        begin("04 / CALENDAR REGISTER","Date-by-date attendance matrix","P On time | L Late | A Confirmed absent | V Authorized exception | U Pending | O Not rostered | C Scan without roster")
+        x=m; y=H-176; labelw=150; cellw=(usable-labelw)/len(dates);rect(x,y-18,usable,18,NAVY);text(x+4,y-12,"EMPLOYEE",8,True,"#ffffff")
+        for i,d in enumerate(dates):
+            text(x+labelw+i*cellw+2,y-12,d.strftime("%d"),7,True,"#ffffff")
+            if i==0 or d.day==1:text(x+labelw+i*cellw,y+5,d.strftime("%b %Y"),7,True,MUTED)
         y-=18
         for rs in batch:
             f=rs[0];text(x+4,y-12,f["staff_number"]+" | "+f["employee_name"],8,False,INK,labelw-8)
             for i,r in enumerate(rs):
                 code=r["status_code"];rect(x+labelw+i*cellw,y-17,cellw-1,16,COLORS[code]);text(x+labelw+i*cellw+cellw/2-2,y-12,code,8,True,"#ffffff")
             y-=18
-        text(m,53,f"Calendar covers {start:%d %b} through {end:%d %b %Y}; columns are sequential calendar dates.",8,False,MUTED);finish()
+        text(m,53,f"Calendar covers {start:%d %b} through {end:%d %b %Y}; C = scan without roster; O = not rostered, not confirmed rest.",8,False,MUTED);finish()
     for batch in detail_pages:
         begin("05 / INDIVIDUAL REGISTERS","Daily attendance registers","Shift times and recorded punches are EAT; blank time/work values mean unavailable, not zero.")
         for j,rs in enumerate(batch):

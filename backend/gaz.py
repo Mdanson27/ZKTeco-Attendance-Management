@@ -60,6 +60,16 @@ def catalog(actor=Depends(gaz_subject)):
             }.items():
                 cur.execute(sql,(org,))
                 result[name]=cur.fetchall()
+            cur.execute("""SELECT m.employee_id,m.device_pin,d.serial_number,d.label,b.name AS station
+                FROM attendance.device_employee_mappings m JOIN attendance.devices d
+                ON (m.organization_id,m.device_id)=(d.organization_id,d.id)
+                JOIN attendance.branches b ON (d.organization_id,d.branch_id)=(b.organization_id,b.id)
+                WHERE m.organization_id=%s AND NOT d.test_only ORDER BY d.label,m.device_pin""",(org,))
+            result["scanner_links"]=cur.fetchall()
+            cur.execute("""SELECT DISTINCT ON (entity_id) entity_id AS serial_number,metadata
+                FROM attendance.audit_logs WHERE organization_id=%s AND action='device.roster_observed'
+                ORDER BY entity_id,id DESC""",(org,))
+            result["observed_rosters"]=cur.fetchall()
             return result
     return safe(load)
 
@@ -168,7 +178,7 @@ def period(start,end):
 def report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     a,b=period(start,end)
     with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
-        cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,b.name AS branch,d.label AS device,
+        cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,b.name AS branch,d.label AS device,d.serial_number,
           e.id AS employee_id,e.full_name,e.employee_number,e.department_id,
           COALESCE(p.interpretation,'unresolved') interpretation,COALESCE(p.processing_status,'pending') processing_status
           FROM attendance.raw_events r JOIN attendance.branches b ON (r.organization_id,r.branch_id)=(b.organization_id,b.id)

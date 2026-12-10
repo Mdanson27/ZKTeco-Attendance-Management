@@ -48,7 +48,8 @@ def test_single_csv_totals_and_pdf_structure():
     assert sum(int(r["monthly_present"]) for r in summaries)==t["present"]
     assert not any(r["monthly_present"] for r in detail)
     pdf=report.pdf_bytes(rows,start,end,issue)
-    assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type /Page\b",pdf))==10
+    assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type /Page\b",pdf))==4
+    assert len(re.findall(rb"/Type /Page\b",report.pdf_bytes(rows,start,end,issue,compact=False)))==10
     msg=delivery.message("demo@example.test",issue,start,end,t,pdf,csvdata,"sender@example.test")
     at=list(msg.iter_attachments())
     assert len(at)==2 and at[0].get_payload(decode=True)==pdf and at[1].get_payload(decode=True)==csvdata
