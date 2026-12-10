@@ -12,7 +12,7 @@ import psycopg
 from .gaz_auth import GAZ_ORG, OWNER_EMAIL, gaz_subject
 from .device_management import device_session, list_devices
 from .employee_management import register_employee, create_department, map_pin, set_employee_active
-from .attendance_processing import Event, shift_window, summarize
+from .attendance_processing import Event, shift_window, summarize, first_last, scan_groups, classify_scan_groups
 from .dashboard import csv_cell
 
 router = APIRouter(prefix="/api/gaz")
@@ -175,10 +175,10 @@ def period(start,end):
     b=datetime.combine(end+timedelta(days=1),time.min,TZ)
     return a,b
 
-def report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
+def raw_report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     a,b=period(start,end)
     with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
-        cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,b.name AS branch,d.label AS device,d.serial_number,
+        cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,r.branch_id,b.name AS branch,d.label AS device,d.serial_number,
           e.id AS employee_id,e.full_name,e.employee_number,e.department_id,
           COALESCE(p.interpretation,'unresolved') interpretation,COALESCE(p.processing_status,'pending') processing_status
           FROM attendance.raw_events r JOIN attendance.branches b ON (r.organization_id,r.branch_id)=(b.organization_id,b.id)
@@ -193,6 +193,25 @@ def report_data(actor,start,end,branch=None,department=None,employee=None,*,sess
         rows=cur.fetchall()
         if len(rows)>20000: raise HTTPException(413,"Narrow report period; maximum 20,000 rows")
         return rows
+
+def report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
+    period(start,end)
+    # Derive across all authorized stations before applying the display station filter.
+    roster=roster_data(actor,start-timedelta(days=1),end+timedelta(days=1),None,department,employee,session_factory=session_factory) if (end-start).days<=90 else roster_data(actor,start,end,None,department,employee,session_factory=session_factory)
+    rows=raw_report_data(actor,start,end,None,department,employee,session_factory=session_factory)
+    if any(sh["ends_at"]<sh["starts_at"] for sh in roster):
+        rows=raw_report_data(actor,start-timedelta(days=1),end+timedelta(days=1),None,department,employee,session_factory=session_factory) if (end-start).days<=90 else rows
+    now=datetime.now(timezone.utc)
+    classify_scan_groups(scan_groups(rows,roster,"Africa/Kampala"),now)
+    for r in rows:
+        r["source_interpretation"]=r["interpretation"]
+        r["source_processing_status"]=r["processing_status"]
+        if r.get("policy_interpretation") and r["policy_interpretation"]!="unresolved":
+            r["interpretation"]=r["policy_interpretation"]
+            r["processing_status"]="policy_derived"
+        else:
+            r["interpretation"]="unresolved"
+    return [r for r in rows if start<=r["occurred_at"].astimezone(TZ).date()<=end and (branch is None or r["branch_id"]==branch)]
 
 @router.get("/attendance")
 def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,actor=Depends(gaz_subject)):
@@ -248,7 +267,7 @@ def exceptions(actor=Depends(gaz_subject)):
     return safe(query,actor,"""SELECT d.label AS device,r.device_pin,count(*) AS punches,max(r.occurred_at) AS latest
        FROM attendance.raw_events r JOIN attendance.devices d ON (r.organization_id,r.device_id)=(d.organization_id,d.id)
        LEFT JOIN attendance.processed_events p ON (p.organization_id,p.raw_event_id)=(r.organization_id,r.id)
-       WHERE r.organization_id=%s AND r.source='device' AND (p.employee_id IS NULL OR p.interpretation='unresolved')
+       WHERE r.organization_id=%s AND r.source='device' AND p.employee_id IS NULL
        GROUP BY d.label,r.device_pin ORDER BY latest DESC LIMIT 500""")
 
 @router.get("/reports/{fmt}")
@@ -263,6 +282,11 @@ def export(fmt:str,start:date,end:date,branch:UUID|None=None,department:UUID|Non
     def cell(row,key):
         value=row.get(key)
         if isinstance(value,datetime): return value.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
+        if key=="interpretation":return {"check_in":"Clock in","check_out":"Clock out","additional_scan":"Additional scan","duplicate_scan":"Duplicate scan","unresolved":"Needs review"}.get(value,value)
+        if key=="processing_status" and value=="policy_derived":return "Checkout missing" if row.get("checkout_missing") else "Policy derived"
+        if key in ("employee_number","branch"):
+            from .monthly_report import display_staff,display_station
+            return (display_staff if key=="employee_number" else display_station)(value) or ""
         return "" if value is None else str(value)
     filename=f"GAZ-{kind}-{start}-{end}.{fmt}"
     headers={"Content-Disposition":f'attachment; filename="{filename}"',"Cache-Control":"no-store"}
@@ -303,34 +327,37 @@ def timesheet_data(actor,start,end,branch=None,department=None,employee=None,*,s
     for sh in all_roster:
         a,b=shift_window(sh["work_date"],sh["starts_at"],sh["ends_at"],"Africa/Kampala")
         windows[sh["employee_id"]].append((sh,a,b))
-    punches=report_data(actor,start,end+timedelta(days=1),branch,department,employee,session_factory=session_factory)
-    assigned=defaultdict(list)
-    ambiguities=defaultdict(int)
-    for r in punches:
-        if not r["employee_id"] or r["processing_status"] not in ("mapped","approved"):
-            continue
-        kind=r["interpretation"]
-        at=r["occurred_at"]
-        # Conservative exact-window matching. Outside-window events require review.
-        candidates=[(sh,a,b) for sh,a,b in windows[r["employee_id"]] if a<=at<=b and not (at==a and kind=="check_out") and not (at==b and kind=="check_in")]
-        if len(candidates)==1:
-            sh,a,b=candidates[0]
-            assigned[sh["id"]].append(Event(at,kind))
-        elif candidates:
-            for sh,a,b in candidates: ambiguities[sh["id"]]+=1
+    punches=raw_report_data(actor,start,end+timedelta(days=1),None,department,employee,session_factory=session_factory)
+    groups=scan_groups(punches,all_roster,"Africa/Kampala")
+    now=datetime.now(timezone.utc)
     out=[]
     for employee_id,shifts in windows.items():
         for sh,a,b in shifts:
-            if not start<=sh["work_date"]<=end: continue
-            result=summarize(assigned[sh["id"]],a,b,datetime.now(timezone.utc),sh["grace_minutes"],coverage_verified=False)
-            if ambiguities[sh["id"]]:
-                result["status"]="review";result["issues"].append("ambiguous_shift")
-            # With unverified coverage, no-punch days and incomplete shifts do not imply zero work.
-            if result["status"]!="complete": result["worked_seconds"]=None
+            if not start<=sh["work_date"]<=end:continue
+            scans=groups.get((employee_id,sh["work_date"],sh["id"]),[])
+            first,last=first_last(r["occurred_at"] for r in scans if r["occurred_at"]<=now)
+            events=([Event(first,"check_in")] if first else [])+([Event(last,"check_out")] if last else [])
+            result=summarize(events,a,b,now,sh["grace_minutes"],coverage_verified=False)
+            result["elapsed_seconds"]=int((last-first).total_seconds()) if last else None
+            # Gross span does not establish net work or break deductions.
+            result["worked_seconds"]=None
+            result["checkout_missing"]=bool(first and not last)
             out.append({**sh,**result})
     return sorted(out,key=lambda r:(r["work_date"],r["full_name"]))
 
 @router.get("/timesheets")
 def timesheets(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,actor=Depends(gaz_subject)):
     if (end-start).days>90: raise HTTPException(400,"Timesheets support up to 91 days")
-    return safe(timesheet_data,actor,start,end,branch,department,employee)
+    def load():
+        rows=timesheet_data(actor,start,end,branch,department,employee)
+        punches=report_data(actor,start,end,branch,department,employee)
+        groups=defaultdict(list)
+        for r in punches:
+            if r.get("employee_id") and r.get("policy_interpretation") not in (None,"unresolved") and r.get("assignment_id") is None:
+                groups[(r["employee_id"],r["work_date"])].append(r)
+        for (eid,day),rs in groups.items():
+            first,last=rs[0]["policy_first_in"],rs[0]["policy_last_out"]
+            if not first:continue
+            rows.append({"employee_id":eid,"work_date":day,"full_name":rs[0]["full_name"],"employee_number":rs[0]["employee_number"],"shift":"Not rostered","first_in":first,"last_out":last,"elapsed_seconds":int((last-first).total_seconds()) if last else None,"worked_seconds":None,"late_seconds":None,"status":"observed" if last else "missing_checkout"})
+        return sorted(rows,key=lambda r:(r["work_date"],r["full_name"]))
+    return safe(load)

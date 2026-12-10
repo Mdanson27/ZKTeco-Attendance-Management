@@ -78,3 +78,49 @@ def summarize(events, start, end, as_of, grace_minutes=10, coverage_verified=Fal
             "early_departure_seconds":early,"outside_shift_seconds":worked-scheduled_overlap,
             "first_in":first_in,"last_out":last_out,"issues":sorted(set(issues)),
             "provisional":status!="complete" or not coverage_verified}
+
+def first_last(events):
+    """GAZ policy: distinct chronological scans, regardless of device punch code."""
+    stamps=sorted(set(events))
+    return (stamps[0],stamps[-1] if len(stamps)>1 else None) if stamps else (None,None)
+
+def scan_groups(rows, roster, zone):
+    """Group linked scans by local day or unique assigned shift; preserve raw codes."""
+    from collections import defaultdict
+    tz=ZoneInfo(zone)
+    windows=defaultdict(list)
+    for sh in roster:
+        a,b=shift_window(sh["work_date"],sh["starts_at"],sh["ends_at"],zone)
+        windows[sh["employee_id"]].append((sh,a,b))
+    groups=defaultdict(list)
+    for row in rows:
+        employee=row.get("employee_id")
+        if employee is None:continue
+        stamp=row["occurred_at"]
+        day=stamp.astimezone(tz).date()
+        exact=[w for w in windows[employee] if w[1]<=stamp<w[2]]
+        same=[w for w in windows[employee] if w[0]["work_date"]==day]
+        # Early/late scans belong to the sole ordinary shift on that date.
+        candidates=exact or (same if len(same)==1 and same[0][0]["ends_at"]>same[0][0]["starts_at"] else [])
+        if len(candidates)==1:
+            sh,_,_=candidates[0];key=(employee,sh["work_date"],sh["id"])
+        elif len(candidates)>1 or same:
+            row["policy_ambiguous"]=True;continue
+        else:key=(employee,day,None)
+        groups[key].append(row)
+    return groups
+
+def classify_scan_groups(groups, as_of):
+    for (_,day,assignment),rows in groups.items():
+        eligible=[r for r in rows if r["occurred_at"]<=as_of]
+        first,last=first_last(r["occurred_at"] for r in eligible)
+        seen=set()
+        for r in sorted(rows,key=lambda r:(r["occurred_at"],str(r["id"]))):
+            stamp=r["occurred_at"]
+            r["work_date"]=day
+            r["assignment_id"]=assignment
+            r["policy_interpretation"]=("unresolved" if stamp>as_of else "duplicate_scan" if stamp in seen else "check_in" if stamp==first else "check_out" if stamp==last else "additional_scan")
+            r["checkout_missing"]=last is None
+            r["policy_first_in"]=first
+            r["policy_last_out"]=last
+            seen.add(stamp)
