@@ -56,7 +56,7 @@ async function complianceView(c){
     if(r.status==="approved"&&v.smtp_enabled)a.append(button("Send approved email",async()=>{if(!confirm("Send this approved warning to "+r.recipient+"?"))return;await api("compliance/send/"+r.id,"POST",{});await load()},"primary"));return a;
   }]]));f.append(sent);
   const contacts=panel("Employee email directory","Enter only a verified work email. No address is inferred from a name.");
-  if(c.employees.length)contacts.append(form([["employee_id","Employee","select",selections(c.employees,x=>x.employee_number+" / "+x.full_name)],["email","Verified email","email"]],x=>api("compliance/contact","POST",x),"Save email"));f.append(contacts);
+  if(c.employees.length)contacts.append(form([["employee_id","Employee","select",selections(c.employees,x=>staffId(x.employee_number)+" / "+x.full_name)],["email","Verified email","email"]],x=>api("compliance/contact","POST",x),"Save email"));f.append(contacts);
   const hod=panel("Head of Department access","Grant a verified Google email access only to the selected department's exception review portal.");
   const link=N("a","Open HOD review portal");link.href="/workspace/hod";hod.append(link);
   if(c.departments.length)hod.append(form([["department_id","Department","select",selections(c.departments,x=>x.name)],["email","HOD Google email","email"]],x=>api("compliance/hod-grant","POST",x),"Grant access"));
