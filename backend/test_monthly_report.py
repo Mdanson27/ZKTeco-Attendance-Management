@@ -112,3 +112,29 @@ def test_individual_register():
     assert t["scheduled"]==t["present"]+t["absent"]+t["leave"]+t["pending"]
     pdf=report.employee_pdf_bytes(one,start,end,issue)
     assert pdf.startswith(b"%PDF") and len(re.findall(rb"/Type /Page\b",pdf))==1
+
+def test_first_last_policy():
+    from .attendance_processing import first_last
+    a=datetime(2026,12,2,8,tzinfo=timezone.utc)
+    b=datetime(2026,12,2,17,tzinfo=timezone.utc)
+    assert first_last([])==(None,None)
+    assert first_last([a,a])==(a,None)
+    assert first_last([b,a,b])==(a,b)
+
+def test_station_independent_policy_and_overnight():
+    from datetime import time,timedelta
+    from .attendance_processing import scan_groups,classify_scan_groups
+    a=datetime(2026,12,2,5,tzinfo=timezone.utc)
+    b=a+timedelta(hours=9)
+    rows=[dict(id=i,employee_id="e",occurred_at=t,branch_id=branch) for i,(t,branch) in enumerate([(b,"B"),(a,"A"),(a,"A"),(a+timedelta(hours=1),"B")])]
+    classify_scan_groups(scan_groups(rows,[],"Africa/Kampala"),b+timedelta(hours=1))
+    assert [r["policy_interpretation"] for r in rows]==["check_out","check_in","duplicate_scan","additional_scan"]
+    assert all(r["policy_first_in"]==a and r["policy_last_out"]==b for r in rows)
+    sh=dict(id="s",employee_id="e",work_date=date(2026,12,2),starts_at=time(20),ends_at=time(6))
+    a=datetime(2026,12,2,17,tzinfo=timezone.utc)
+    b=a+timedelta(hours=9)
+    rows=[dict(id=i,employee_id="e",occurred_at=t) for i,t in enumerate([a,b])]
+    groups=scan_groups(rows,[sh],"Africa/Kampala")
+    assert len(groups)==1 and ("e",date(2026,12,2),"s") in groups
+    classify_scan_groups(groups,b+timedelta(hours=1))
+    assert [r["policy_interpretation"] for r in rows]==["check_in","check_out"]
