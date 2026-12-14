@@ -93,3 +93,23 @@ assert.ok(candidates.find(x=>x.serial_number==='s2').flags.includes('Unlinked PI
 assert.match(identity.identityCsv(candidates),/'=unsafe/);
 assert.match(identity.identityCsv(candidates),/Verified HR staff ID/);
 console.log('12 identity reconciliation checks passed');
+
+const scannerDisplay=runInNewContext(presentation+"\n({scannerAttendanceRows,attendanceSearchId,eventStatus})");
+const scannerCatalog={devices:[{serial_number:"3259150400923"},{serial_number:"CQQC233762449"}],observed_rosters:[{serial_number:"3259150400923",metadata:{profiles:[{pin:"9",name:"Example A"},{pin:"12",name:"12"}]}},{serial_number:"CQQC233762449",metadata:{profiles:[{pin:"9",name:"Example B"}]}}]};
+const scan=(id,stamp,serial="3259150400923",pin="9")=>({id,occurred_at:stamp,serial_number:serial,device_pin:pin,interpretation:"unresolved"});
+const scans=[scan("last","2026-12-14T10:00:00Z"),scan("first","2026-12-14T05:00:00Z"),scan("middle","2026-12-14T08:00:00Z"),scan("dup","2026-12-14T10:00:00Z"),scan("staff","2026-12-14T05:00:00Z","CQQC233762449"),scan("unknown","2026-12-14T05:00:00Z","3259150400923","12"),scan("next","2026-12-14T22:00:00Z"),{...scan("linked","2026-12-14T06:00:00Z"),employee_id:"verified",employee_number:"OFFICIAL",full_name:"HR name"}];
+const display=scannerDisplay.scannerAttendanceRows(scans,scannerCatalog),byId=id=>display.find(r=>r.id===id);
+assert.equal(scannerDisplay.attendanceSearchId(byId("first")),"AS-09");
+assert.equal(scannerDisplay.eventStatus(byId("first")),"Scanner registered");
+assert.equal(byId("first").scanner_event,"check_in");
+assert.equal(byId("middle").scanner_event,"additional_scan");
+assert.equal(byId("dup").scanner_event,"check_out");
+assert.equal(byId("last").scanner_event,"duplicate_scan");
+assert.equal(byId("staff").scanner_event,"check_in");
+assert.equal(scannerDisplay.attendanceSearchId(byId("staff")),"SR-09");
+assert.equal(scannerDisplay.eventStatus(byId("unknown")),"Identity pending");
+assert.equal(byId("next").scanner_event,"check_in");
+assert.equal(scannerDisplay.attendanceSearchId(byId("linked")),"OFFICIAL");
+assert.equal(byId("linked").scanner_registration,undefined);
+assert.equal(scans[0].scanner_event,undefined);
+console.log("13 scanner registration presentation checks passed");

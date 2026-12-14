@@ -57,12 +57,52 @@ function observedProfile(row){
  const snapshot=snapshots.find(x=>x.serial_number===(row.serial_number||device?.serial_number));
  return snapshot?.metadata?.profiles?.find(x=>String(x.pin)===String(row.device_pin));
 }
+// A scanner PIN is a device-local registration, not an official HR staff ID.
+function scannerRegistration(row,catalog){
+ if(row.employee_id||!row.serial_number||row.device_pin===undefined||row.device_pin===null)return null;
+ const d=(catalog?.devices||[]).find(x=>x.serial_number===row.serial_number);
+ const prefix={"3259150400923":"AS","CQQC233762449":"SR","CMSY220360001":"HO"}[row.serial_number];
+ if(!d||!prefix)return null;
+ const pin=String(row.device_pin);
+ if(!/^\d+$/.test(pin))return null;
+ const snapshot=(catalog?.observed_rosters||[]).find(x=>x.serial_number===row.serial_number);
+ const p=snapshot?.metadata?.profiles?.find(x=>String(x.pin)===pin);
+ const name=String(p?.name??"").trim();
+ if(!name||/^\d+$/.test(name))return null;
+ return {id:prefix+"-"+pin.padStart(2,"0"),name};
+}
+function scannerAttendanceRows(rows,catalog){
+ const groups=new Map(),day=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Kampala",year:"numeric",month:"2-digit",day:"2-digit"});
+ const output=rows.map(row=>{
+  const registration=scannerRegistration(row,catalog);
+  const r=registration?{...row,scanner_registration:registration}:row;
+  if(!r.serial_number||r.device_pin===undefined||r.device_pin===null)return r;
+  const stamp=new Date(r.occurred_at);
+  if(!Number.isFinite(stamp.getTime()))return r;
+  const key=JSON.stringify([r.serial_number,String(r.device_pin),day.format(stamp)]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(r);
+  return r;
+ });
+ for(const group of groups.values()){
+  group.sort((a,b)=>new Date(a.occurred_at)-new Date(b.occurred_at)||String(a.id||"").localeCompare(String(b.id||"")));
+  const unique=[],seen=new Set();
+  for(const r of group){
+   const stamp=new Date(r.occurred_at).getTime();
+   if(seen.has(stamp)){if(r.scanner_registration)r.scanner_event="duplicate_scan";continue}
+   seen.add(stamp);unique.push(r);
+  }
+  unique.forEach((r,i)=>{if(r.scanner_registration)r.scanner_event=i===0?"check_in":i===unique.length-1?"check_out":"additional_scan"});
+ }
+ return output;
+}
+function attendanceSearchId(row){return row.employee_number?staffId(row.employee_number):row.scanner_registration?.id||"PIN "+row.device_pin;}
 function readableName(value){return value&&!/^\d+$/.test(String(value).trim())?value:"Name not registered"}
 function scanLocations(id){
  return (appState.catalog?.scanner_links||[]).filter(x=>x.employee_id===id).map(x=>stationName(x.station)+" / PIN "+x.device_pin).join("; ")||"Not linked";
 }
 function eventStatus(row){
- return !row.employee_id||!row.full_name?"Identity pending":row.processing_status==="policy_derived"?(row.checkout_missing?"Checkout missing":row.interpretation==="check_out"?"Latest scan":"Recorded"):row.interpretation==="unresolved"||row.processing_status==="review"?"Verification pending":"Recorded";
+ return row.scanner_registration?"Scanner registered":!row.employee_id||!row.full_name?"Identity pending":row.processing_status==="policy_derived"?(row.checkout_missing?"Checkout missing":row.interpretation==="check_out"?"Latest scan":"Recorded"):row.interpretation==="unresolved"||row.processing_status==="review"?"Verification pending":"Recorded";
 }
 function formatCell(key,value){
  if(key==="employee_number")return staffId(value);
@@ -134,7 +174,7 @@ function contactPanel(devices){
  p.append(metricCards([["Recent contact",devices.filter(d=>contactStatus(d)==="Recent contact").length,"Not a physical online check"],["Contact stale",devices.filter(d=>contactStatus(d)==="Contact stale").length,"May be offline or delayed"],["No contact recorded",devices.filter(d=>contactStatus(d)==="No contact recorded").length,"No backend contact recorded"]]),table(devices,contactCols));return p;
 }
 const reviewCols=[["occurred_at","Time (EAT)",r=>fmtDate(r.occurred_at)],["employee_number","Staff no."],["full_name","Employee",r=>r.full_name||"Unmapped employee"],["device_pin","Scanner PIN"],["branch","Station"],["device","Scanner"],["punch_code","Raw punch code"],["verify_code","Raw verification code"],["interpretation","Source interpretation",r=>r.source_interpretation||r.interpretation],["processing_status","Source status",r=>r.source_processing_status||r.processing_status]];
-const punchCols=[["occurred_at","Time (EAT)",r=>fmtDate(r.occurred_at)],["employee_number","Staff no.",r=>r.employee_number?staffId(r.employee_number):"PIN "+r.device_pin],["full_name","Employee",r=>{if(r.full_name)return readableName(r.full_name);const o=observedProfile(r);const n=N("div",o?readableName(o.name):"Identity pending");if(o)n.append(N("small","Current scanner name (unverified)","cell-note"));return n}],["branch","Station"],["device","Scanner"],["interpretation","Event",r=>N("span",eventName(r.interpretation),"event-pill "+(r.interpretation==="check_in"?"in":r.interpretation==="check_out"?"out":"neutral"))],["processing_status","Status",r=>N("span",eventStatus(r),"event-pill "+(eventStatus(r)==="Recorded"?"in":"neutral"))]];
+const punchCols=[["occurred_at","Time (EAT)",r=>fmtDate(r.occurred_at)],["employee_number","Staff / scanner ID",r=>{const n=N("div",attendanceSearchId(r));if(r.scanner_registration)n.append(N("small","Scanner ID","cell-note"));return n}],["full_name","Employee",r=>{if(r.full_name)return readableName(r.full_name);const o=r.scanner_registration||observedProfile(r);const n=N("div",o?readableName(o.name):"Identity pending");if(o)n.append(N("small","Current scanner name","cell-note"));return n}],["branch","Station"],["device","Scanner"],["interpretation","Event",r=>{const v=r.scanner_event||r.interpretation,n=N("div");n.append(N("span",eventName(v),"event-pill "+(v==="check_in"?"in":v==="check_out"?"out":"neutral")));if(r.scanner_event)n.append(N("small","By scanner PIN","cell-note"));return n}],["processing_status","Status",r=>{const n=N("div"),status=eventStatus(r);n.append(N("span",status,"event-pill "+(status==="Recorded"||status==="Scanner registered"?"in":"neutral")));if(r.scanner_registration)n.append(N("small","HR link pending","cell-note"));return n}]];
 const rosterCols=[["work_date","Work date"],["full_name","Employee"],["branch","Station"],["department","Department"],["shift","Shift"],["starts_at","Start"],["ends_at","End"]];
 const sheetCols=[["work_date","Shift date"],["full_name","Employee"],["shift","Shift"],["first_in","Time in",r=>fmtDate(r.first_in)],["last_out","Time out",r=>fmtDate(r.last_out)],["elapsed_seconds","Elapsed hours",r=>r.elapsed_seconds==null?"?":(r.elapsed_seconds/3600).toFixed(2)],["late_seconds","Late (min)",r=>r.late_seconds===null?"—":Math.round(r.late_seconds/60)],["status","Review status"]];
 async function download(fmt,kind="punches",extra={}){const r=await api("reports/"+fmt+"?"+params({...extra,kind}));const blob=await r.blob(),url=URL.createObjectURL(blob),a=N("a");a.href=url;a.download="GAZ-"+kind+"-"+$("start").value+"-"+$("end").value+"."+fmt;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
@@ -157,9 +197,9 @@ async function render(page,c){
    const col2=N("div",undefined,"columns"),h=panel("Recorded activity by hour","Raw punch volume, EAT"),v=panel("Active staff by department","Registered active employees in selected stations and departments; not a presence count");const departments={};for(const e of c.employees){if(!e.active||($("branch").value&&e.branch_id!==$("branch").value)||($("department").value&&e.department_id!==$("department").value))continue;const key=e.department_name||"Department not assigned";departments[key]=(departments[key]||0)+1}h.append(trendChart(a.by_hour,true));v.append(bars(departments,true));col2.append(h,v);add(col2);
    add(contactPanel(c.devices));const info=panel("Attendance reporting readiness","Verified schedules and coverage are required");info.append(N("p",a.notice));add(info);
  }else if(page==="attendance"){
-   const rows=await data("attendance?"+params());const known=rows.filter(r=>r.full_name&&r.employee_id),pending=rows.length-known.length;
+   const rows=scannerAttendanceRows(await data("attendance?"+params()),c);const known=rows.filter(r=>r.full_name&&r.employee_id),pending=rows.length-known.length;
    add(metricCards([["Recorded activity",rows.length.toLocaleString(),"Selected date range"],["Identified records",known.length.toLocaleString(),"Linked to employee profiles"],["Employees observed",new Set(known.map(r=>r.employee_id)).size,"Not verified presence"],["Identity review",pending.toLocaleString(),"Open review centre",()=>select("exceptions")]]));
-   const p=panel("Attendance activity","First and latest distinct scans determine daily clock-in and clock-out. Today?s latest scan may change.");const tools=N("div",undefined,"table-tools"),search=N("input");search.type="search";search.placeholder="Search employee, staff no. or scanner";search.className="search-input";search.value=appState.attendanceQuery;const mode=N("select");option(mode,"all","All activity");option(mode,"known","Identified employees");option(mode,"pending","Identity pending");mode.value=appState.attendanceMode;const results=N("div");const update=()=>{appState.attendanceQuery=search.value;appState.attendanceMode=mode.value;const q=search.value.trim().toLowerCase();const filtered=rows.filter(r=>(mode.value==="all"||(mode.value==="known"?!!(r.full_name&&r.employee_id):!(r.full_name&&r.employee_id)))&&[staffId(r.employee_number),r.full_name,observedProfile(r)?.name,stationName(r.branch),scannerName(r.device),r.device_pin].some(x=>String(x||"").toLowerCase().includes(q)));results.replaceChildren(N("p",filtered.length.toLocaleString()+" matching transactions","result-count"),table(filtered,punchCols))};search.oninput=mode.onchange=update;tools.append(search,mode,reportButtons("punches"));p.append(tools,results);update();const stationCounts=N("div",undefined,"station-strip");for(const station of [...new Set(rows.map(r=>stationName(r.branch)))]){const n=rows.filter(r=>stationName(r.branch)===station).length;stationCounts.append(N("span",station+" / "+n.toLocaleString()+" scans"))}p.prepend(stationCounts);add(p)
+   const p=panel("Attendance activity","First and latest distinct scans determine daily clock-in and clock-out. Scanner-only events are provisional, grouped by device PIN; HR links and historical ownership are reviewed separately. Today’s latest scan may change.");const tools=N("div",undefined,"table-tools"),search=N("input");search.type="search";search.placeholder="Search employee, staff no. or scanner";search.className="search-input";search.value=appState.attendanceQuery;const mode=N("select");option(mode,"all","All activity");option(mode,"known","Identified employees");option(mode,"scanner","Scanner registered");option(mode,"pending","Needs HR linking");mode.value=appState.attendanceMode;const results=N("div");const update=()=>{appState.attendanceQuery=search.value;appState.attendanceMode=mode.value;const q=search.value.trim().toLowerCase();const filtered=rows.filter(r=>(mode.value==="all"||(mode.value==="known"?!!(r.full_name&&r.employee_id):mode.value==="scanner"?!!r.scanner_registration:!(r.full_name&&r.employee_id)))&&[attendanceSearchId(r),r.full_name,r.scanner_registration?.name,observedProfile(r)?.name,stationName(r.branch),scannerName(r.device),r.device_pin].some(x=>String(x||"").toLowerCase().includes(q)));results.replaceChildren(N("p",filtered.length.toLocaleString()+" matching transactions","result-count"),table(filtered,punchCols))};search.oninput=mode.onchange=update;tools.append(search,mode,reportButtons("punches"));p.append(tools,results);update();const stationCounts=N("div",undefined,"station-strip");for(const station of [...new Set(rows.map(r=>stationName(r.branch)))]){const n=rows.filter(r=>stationName(r.branch)===station).length;stationCounts.append(N("span",station+" / "+n.toLocaleString()+" scans"))}p.prepend(stationCounts);add(p)
  }else if(page==="employees"){
    if(appState.employee){
       const e=c.employees.find(e=>e.id===appState.employee);if(!e){add(empty("Employee no longer available."));return fragment}
