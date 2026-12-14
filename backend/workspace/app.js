@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const N=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined&&text!==null)n.textContent=String(text);if(cls)n.className=cls;return n};
 const appState={page:"overview",catalog:null,employee:null,auth:null,busy:false,epoch:0,ready:false,attendanceQuery:"",attendanceMode:"all"};
-const pages=[["overview","Overview","▦","Company-wide workforce and attendance observations"],["attendance","Live attendance","◉","Recorded device transactions across stations"],["employees","Employees","♙","Find staff and explore their attendance history"],["shifts","Shifts & rosters","◷","Configure shift patterns and staff assignments"],["timesheets","Timesheets","▤","Provisional shift calculations and attendance exceptions"],["departments","Departments","▥","Manage departments and compare workforce activity"],["stations","Stations","⌂","Manage locations and station-level activity"],["analytics","Analytics","↗","Explore recorded activity by period, station and hour"],["reports","Reports centre","▧","Download branded, filterable attendance and roster reports"],["exceptions","Exceptions","!","Review unresolved punches and link scanner identities"],["devices","Biometric devices","◎","Inspect registered attendance devices and connectivity"],["audit","Audit & settings","⚙","Review authorized administrative operations"]];
+const pages=[["overview","Overview","▦","Company-wide workforce and attendance observations"],["attendance","Live attendance","◉","Recorded device transactions across stations"],["employees","Employees","♙","Find staff and explore their attendance history"],["shifts","Shifts & rosters","◷","Configure shift patterns and staff assignments"],["timesheets","Timesheets","▤","Provisional shift calculations and attendance exceptions"],["departments","Departments","▥","Manage departments and compare workforce activity"],["stations","Stations","⌂","Manage locations and station-level activity"],["analytics","Analytics","↗","Explore recorded activity by period, station and hour"],["reports","Reports centre","▧","Download branded, filterable attendance and roster reports"],["exceptions","Identity review","!","Reconcile scanner identities and review historical associations"],["devices","Biometric devices","◎","Inspect registered attendance devices and connectivity"],["audit","Audit & settings","⚙","Review authorized administrative operations"]];
 pages.splice(5,0,["compliance","Attendance compliance","!","Review attendance exceptions and authorize notices"]);
 const fmtDate=v=>v?new Intl.DateTimeFormat("en-GB",{timeZone:"Africa/Kampala",dateStyle:"medium",timeStyle:"medium"}).format(new Date(v)):"—";
 const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Kampala",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());const iso=t=>t.find(p=>p.type==="year").value+"-"+t.find(p=>p.type==="month").value+"-"+t.find(p=>p.type==="day").value;
@@ -70,6 +70,53 @@ function formatCell(key,value){
  if(["device","label"].includes(key))return scannerName(value);
  if(key==="interpretation")return eventName(value);
  return value;
+}
+
+// Build review candidates from verified database associations and observed roster snapshots.
+function identityRows(rows,c){
+ const key=(serial,pin)=>JSON.stringify([String(serial),String(pin)]);
+ const byKey=new Map(rows.map(r=>[key(r.serial_number,r.device_pin),{...r}]));
+ for(const snapshot of c.observed_rosters||[]){
+  const d=c.devices.find(x=>x.serial_number===snapshot.serial_number);
+  if(!d)continue;
+  for(const o of snapshot.metadata?.profiles||[]){
+   if(o.pin===null||o.pin===undefined||String(o.pin).trim()==="")continue;
+   const k=key(d.serial_number,o.pin);
+   const r=byKey.get(k)||{device_id:d.id,device:d.label,serial_number:d.serial_number,station:c.branches.find(b=>b.id===d.branch_id)?.name,device_pin:String(o.pin),punches:0,unassociated:0,conflicting:0};
+   r.observed_name=o.name;r.observed_date=snapshot.metadata?.snapshot_date;byKey.set(k,r);
+  }
+ }
+ return [...byKey.values()].map(r=>{
+  const flags=[];
+  if(!r.employee_id)flags.push("Unlinked PIN");
+  else{
+   if(!r.full_name||/^\d+$/.test(String(r.full_name).trim())||!String(r.full_name).trim())flags.push("Missing employee name");
+   if(!r.active)flags.push("Employment status unconfirmed");
+   if(!r.department_id)flags.push("Department missing");
+   if(r.observed_name&&r.full_name&&!/^\d+$/.test(String(r.observed_name).trim())&&String(r.observed_name).trim().toLowerCase()!==String(r.full_name).trim().toLowerCase())flags.push("Name differs");
+  }
+  if(Number(r.unassociated)>0)flags.push("Historical association pending");
+  if(Number(r.conflicting)>0)flags.push("Historical mapping differs");
+  return {...r,flags};
+ });
+}
+function identityCsv(rows){
+ const cols=[["station","Station"],["serial_number","Scanner serial"],["device_pin","Scanner PIN"],["observed_name","Observed scanner name (unverified)"],["employee_number","Existing staff number"],["full_name","Existing employee name"],["punches","Stored transactions"],["unassociated","Unassociated transactions"],["conflicting","Historical mapping differences"],["first_seen","First scan"],["last_seen","Last scan"],["flags","Review reasons"]];
+ const cell=v=>{let s=Array.isArray(v)?v.join("; "):String(v??"");if(/^[\s]*[=+@-]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+ return [cols.map(x=>cell(x[1])).concat(["Verified HR staff ID","Verified full name","Department","Employment status","PIN ownership dates","HR reviewer"].map(cell)).join(","),...rows.map(r=>cols.map(([k])=>cell(r[k])).concat(Array(6).fill('""')).join(","))].join("\r\n")+"\r\n";
+}
+function identityReviewView(raw,c){
+ const rows=identityRows(raw,c),pending=rows.filter(r=>r.flags.length);
+ const p=panel("Employee identity reconciliation","Review current scanner names against HR records. PINs are specific to each scanner; current names do not establish historical ownership.");
+ p.append(metricCards([["Scanner PIN profiles",rows.length,"All available registered or observed PINs"],["Unlinked PINs",rows.filter(r=>!r.employee_id).length,"Registration or mapping needed"],["Unassociated records",rows.reduce((n,r)=>n+Number(r.unassociated||0),0).toLocaleString(),"Historical processing pending"],["Profiles requiring review",pending.length,"Identity or HR information incomplete"]]));
+ const controls=N("div",undefined,"table-tools"),station=N("select"),mode=N("select"),search=N("input"),results=N("div");
+ option(station,"","All scanners");for(const d of c.devices)option(station,d.serial_number,scannerName(d.label));
+ option(mode,"pending","Needs review");option(mode,"all","All profiles");option(mode,"unlinked","Unlinked PIN");option(mode,"missing","Missing employee name");option(mode,"history","Historical association pending");
+ search.type="search";search.className="search-input";search.placeholder="Search name, staff ID or PIN";
+ const filtered=()=>rows.filter(r=>(!station.value||r.serial_number===station.value)&&(mode.value==="all"||(mode.value==="pending"?r.flags.length:mode.value==="unlinked"?!r.employee_id:mode.value==="missing"?r.flags.includes("Missing employee name"):Number(r.unassociated)>0||Number(r.conflicting)>0))&&[r.device_pin,r.observed_name,r.full_name,r.employee_number,staffId(r.employee_number),r.station].some(v=>String(v??"").toLowerCase().includes(search.value.trim().toLowerCase())));
+ function refresh(){const view=filtered();results.replaceChildren(N("p",view.length+" scanner profiles","result-count"),table(view,[["device","Scanner"],["device_pin","PIN"],["observed_name","Scanner name (unverified)",r=>readableName(r.observed_name)],["employee_number","Staff ID",r=>r.employee_number?staffId(r.employee_number):"Not linked"],["full_name","HR profile",r=>r.employee_id?readableName(r.full_name):"Not linked"],["punches","Records"],["unassociated","Unassociated"],["last_seen","Latest scan",r=>fmtDate(r.last_seen)],["flags","Review reasons",r=>r.flags.join("; ")||"No listed issues"]]))}
+ controls.append(station,mode,search,button("Export HR review CSV",()=>{const u=URL.createObjectURL(new Blob([identityCsv(filtered())],{type:"text/csv;charset=utf-8"})),a=N("a");a.href=u;a.download="GAZ-identity-review.csv";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}));
+ station.onchange=mode.onchange=search.oninput=refresh;p.append(controls,results,N("p","Export contains confidential staff data. Share only with authorized HR reviewers. Confirm actual employee IDs, employment status and PIN ownership dates before linking records."),button("Open employee registration and CSV onboarding",()=>select("employees")));refresh();return p;
 }
 
 const empCols=[["employee_number","Staff ID"],["full_name","Employee",r=>button(readableName(r.full_name),()=>profile(r.id),"subtle")],["branch_name","Station"],["department_name","Department",r=>r.department_name||"Not assigned"],["id","Scanner registrations",r=>scanLocations(r.id)],["active","HR status",r=>N("span",r.active?"Active":String(r.employee_number).startsWith("PILOT-")?"HR confirmation required":"Inactive","status"+(r.active?" active":""))]];
@@ -142,6 +189,7 @@ async function render(page,c){
  }else if(page==="devices"){
    const p=panel("Registered attendance devices","Access-only devices are excluded from attendance integration.");p.append(table(c.devices,[["label","Device"],["model","Model"],["serial_number","Serial"],["enabled","Enabled"],["last_seen_at","Last observed",r=>fmtDate(r.last_seen_at)]]));add(p);add(contactPanel(c.devices));const r=panel("Synchronization and recovery","The collector retries unavailable gateways. Original device timestamps are retained.");r.append(N("p","A recent backend contact is not proof of complete attendance coverage. Unverified punch directions and missing employee identities require review before compliance decisions."));add(r)
  }else if(page==="exceptions"){
+   add(identityReviewView(await data("identity-review"),c));
    const rows=await data("exceptions");const p=panel("Attendance review centre","Resolve identity and punch direction before using these records for compliance.");p.append(table(rows,[["device","Device"],["device_pin","PIN"],["punches","Records"],["latest","Latest",r=>fmtDate(r.latest)]]));add(p);
    const detail=panel("Transaction review detail","Original scanner PINs and source codes remain available for investigation.");detail.append(N("p","Open Live attendance to select a reporting period. Raw codes are retained in the source database."),button("Review selected attendance period",async()=>{const raw=await data("attendance?"+params());detail.append(table(raw.filter(r=>eventStatus(r)!=="Recorded"),reviewCols))}));add(detail);
    const m=panel("Link employee to device identity","Confirm the official employee and exact device PIN before creating a mapping. Does not silently rewrite historical events.");if(c.employees.some(x=>x.active)&&c.devices.length)m.append(form([["employee_id","Employee","select",selections(c.employees.filter(x=>x.active),x=>staffId(x.employee_number)+" · "+x.full_name)],["device_id","Device","select",selections(c.devices,x=>scannerName(x.label))],["pin","Scanner PIN","text"]],v=>api("mappings","POST",v),"Link identity"));else m.append(empty("Register devices and employees before mapping identities."));add(m)
