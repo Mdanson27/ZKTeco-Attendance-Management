@@ -13,10 +13,12 @@ export default {async fetch(request,env){
  if((p==="/"||p==="/workspace")&&(method==="GET"||method==="HEAD")) return new Response(null,{status:302,headers:secure({Location:"/workspace/"})});
  if(p==="/workspace/hod.html"&&["GET","HEAD"].includes(method))return new Response(null,{status:308,headers:secure({Location:"/workspace/hod"})});
  if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/")||p==="/workspace/hod")h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
+ const identityGet=p==="/api/gaz/identity-review";
+ if(identityGet&&method!=="GET")return error(405,"Method not allowed");
  const complianceGet=COMPLIANCE_GET.test(p),compliancePost=COMPLIANCE_POST.test(p)||ONBOARDING_POST.test(p);
  const monthlyGet=MONTHLY_GET.test(p);
  if(monthlyGet&&method!=="GET"&&!(p===MONTHLY_SETTINGS&&method==="POST"))return error(405,"Method not allowed");
- if(!API.test(p)&&!complianceGet&&!compliancePost&&!monthlyGet)return error(404,"Not found");
+ if(!API.test(p)&&!complianceGet&&!compliancePost&&!monthlyGet&&!identityGet)return error(404,"Not found");
  if((complianceGet&&method!=="GET")||(compliancePost&&method!=="POST"))return error(405,"Method not allowed");
  if(!["GET","POST","PATCH"].includes(method)||p==="/api/gaz/config"&&method!=="GET")return error(405,"Method not allowed");
  if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin)return error(403,"Cross-origin request denied");

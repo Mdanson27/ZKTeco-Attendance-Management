@@ -262,6 +262,42 @@ def analytics(start:date,end:date,branch:UUID|None=None,department:UUID|None=Non
 def audit(actor=Depends(gaz_subject)):
     return safe(query,actor,"SELECT occurred_at,action,entity_type,entity_id FROM attendance.audit_logs WHERE organization_id=%s ORDER BY occurred_at DESC LIMIT 200")
 
+@router.get("/identity-review")
+def identity_review(actor=Depends(gaz_subject)):
+    """Read-only PIN inventory. Current mappings are not historical proof."""
+    def load():
+        with device_session(GAZ_ORG,actor) as (cur,org,member):
+            if member["branch_id"] is not None:
+                raise PermissionError("Organization-wide review required")
+            cur.execute("""WITH events AS (
+                SELECT r.device_id,r.device_pin,count(*) AS punches,
+                    min(r.occurred_at) AS first_seen,max(r.occurred_at) AS last_seen,
+                    count(*) FILTER (WHERE p.employee_id IS NULL) AS unassociated,
+                    count(*) FILTER (WHERE p.employee_id IS NOT NULL AND
+                        p.employee_id IS DISTINCT FROM m.employee_id) AS conflicting
+                FROM attendance.raw_events r
+                JOIN attendance.devices d ON (r.organization_id,r.device_id)=(d.organization_id,d.id)
+                LEFT JOIN attendance.processed_events p ON (r.organization_id,r.id)=(p.organization_id,p.raw_event_id)
+                LEFT JOIN attendance.device_employee_mappings m ON (r.organization_id,r.device_id,r.device_pin)=(m.organization_id,m.device_id,m.device_pin)
+                WHERE r.organization_id=%s AND r.source='device' AND NOT d.test_only
+                GROUP BY r.device_id,r.device_pin
+            ), pins AS (
+                SELECT device_id,device_pin FROM events
+                UNION SELECT device_id,device_pin FROM attendance.device_employee_mappings WHERE organization_id=%s
+            )
+            SELECT d.id AS device_id,d.serial_number,d.label AS device,b.name AS station,
+                k.device_pin,m.employee_id,e.employee_number,e.full_name,e.active,e.department_id,
+                coalesce(v.punches,0) AS punches,v.first_seen,v.last_seen,
+                coalesce(v.unassociated,0) AS unassociated,coalesce(v.conflicting,0) AS conflicting
+            FROM pins k JOIN attendance.devices d ON d.id=k.device_id AND d.organization_id=%s
+            JOIN attendance.branches b ON (d.organization_id,d.branch_id)=(b.organization_id,b.id)
+            LEFT JOIN events v ON (k.device_id,k.device_pin)=(v.device_id,v.device_pin)
+            LEFT JOIN attendance.device_employee_mappings m ON (d.organization_id,d.id,k.device_pin)=(m.organization_id,m.device_id,m.device_pin)
+            LEFT JOIN attendance.employees e ON (m.organization_id,m.employee_id)=(e.organization_id,e.id)
+            WHERE NOT d.test_only ORDER BY d.label,k.device_pin""",(org,org,org))
+            return cur.fetchall()
+    return safe(load)
+
 @router.get("/exceptions")
 def exceptions(actor=Depends(gaz_subject)):
     return safe(query,actor,"""SELECT d.label AS device,r.device_pin,count(*) AS punches,max(r.occurred_at) AS latest

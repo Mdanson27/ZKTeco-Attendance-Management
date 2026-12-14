@@ -74,3 +74,22 @@ assert.equal(fmt.eventName("check_out"),"Clock out");
 assert.equal(fmt.eventStatus({employee_id:"1",full_name:"Example",interpretation:"unresolved"}),"Verification pending");
 assert.equal(fmt.eventStatus({interpretation:"check_in"}),"Identity pending");
 console.log("10 presentation checks passed");
+
+// Identity inventory is authenticated, read-only, and narrowly allowlisted.
+assert.equal((await run('/api/gaz/identity-review')).status,401);
+assert.equal((await run('/api/gaz/identity-review',{headers:{Authorization:'Bearer test-token'}})).status,200);
+assert.equal((await run('/api/gaz/identity-review',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,405);
+assert.equal((await run('/api/gaz/identity-review/private',{headers:{Authorization:'Bearer test-token'}})).status,404);
+const identityCode=workspace.slice(workspace.indexOf('function identityRows('),workspace.indexOf('function identityReviewView('));
+const identity=runInNewContext(identityCode+'\n({identityRows,identityCsv})');
+const sample={devices:[{id:'d1',serial_number:'s1',label:'Scanner A',branch_id:'b1'},{id:'d2',serial_number:'s2',label:'Scanner B',branch_id:'b1'}],branches:[{id:'b1',name:'Station'}],observed_rosters:[{serial_number:'s1',metadata:{profiles:[{pin:'01',name:'Scanner candidate'},{pin:'02',name:'=unsafe'}]}},{serial_number:'s2',metadata:{profiles:[{pin:'01',name:'Another candidate'}]}}]};
+const candidates=identity.identityRows([{serial_number:'s1',device_pin:'01',employee_id:'e1',full_name:'123',active:false,unassociated:3,conflicting:2,punches:5}],sample);
+assert.equal(candidates.length,3);
+assert.equal(candidates[0].observed_name,'Scanner candidate');
+assert.ok(candidates[0].flags.includes('Missing employee name'));
+assert.ok(candidates[0].flags.includes('Historical mapping differs'));
+assert.ok(candidates[0].flags.includes('Historical association pending'));
+assert.ok(candidates.find(x=>x.serial_number==='s2').flags.includes('Unlinked PIN'));
+assert.match(identity.identityCsv(candidates),/'=unsafe/);
+assert.match(identity.identityCsv(candidates),/Verified HR staff ID/);
+console.log('12 identity reconciliation checks passed');
