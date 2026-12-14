@@ -75,8 +75,8 @@ function scannerAttendanceRows(rows,catalog){
  const groups=new Map(),day=new Intl.DateTimeFormat("en-CA",{timeZone:"Africa/Kampala",year:"numeric",month:"2-digit",day:"2-digit"});
  const output=rows.map(row=>{
   const registration=scannerRegistration(row,catalog);
-  if(!registration)return row;
-  const r={...row,scanner_registration:registration};
+  const r=registration?{...row,scanner_registration:registration}:row;
+  if(!r.serial_number||r.device_pin===undefined||r.device_pin===null)return r;
   const stamp=new Date(r.occurred_at);
   if(!Number.isFinite(stamp.getTime()))return r;
   const key=JSON.stringify([r.serial_number,String(r.device_pin),day.format(stamp)]);
@@ -89,10 +89,10 @@ function scannerAttendanceRows(rows,catalog){
   const unique=[],seen=new Set();
   for(const r of group){
    const stamp=new Date(r.occurred_at).getTime();
-   if(seen.has(stamp)){r.scanner_event="duplicate_scan";continue}
+   if(seen.has(stamp)){if(r.scanner_registration)r.scanner_event="duplicate_scan";continue}
    seen.add(stamp);unique.push(r);
   }
-  unique.forEach((r,i)=>{r.scanner_event=i===0?"check_in":i===unique.length-1?"check_out":"additional_scan"});
+  unique.forEach((r,i)=>{if(r.scanner_registration)r.scanner_event=i===0?"check_in":i===unique.length-1?"check_out":"additional_scan"});
  }
  return output;
 }
