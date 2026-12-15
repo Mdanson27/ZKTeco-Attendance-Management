@@ -80,23 +80,38 @@ def set_employee_active(organization,subject,employee_id,active):
         audit(cur,org,subject,"employee.activate" if active else "employee.deactivate","employee",row["id"])
         return row
 
-def map_pin(organization,subject,employee_id,device_id,pin):
-    """No silent reassignment: a conflicting device PIN raises a unique violation."""
+def map_pin(organization,subject,employee_id,device_id,pin,verified_hr_id=None,evidence=None):
+    """Create a current mapping; never reassign an existing PIN or rewrite history."""
     pin=clean(pin,64)
+    if verified_hr_id is not None:
+        verified_hr_id=clean(verified_hr_id,64)
+        evidence=clean(evidence,500)
+        if len(evidence)<8: raise ValueError("Provide an HR verification reference")
     with device_session(organization,subject,write=True) as (cur,org,m):
-        cur.execute("SELECT branch_id,active FROM attendance.employees WHERE organization_id=%s AND id=%s",(org,uid(employee_id)))
+        cur.execute("SELECT branch_id,active FROM attendance.employees WHERE organization_id=%s AND id=%s FOR UPDATE",(org,uid(employee_id)))
         employee=cur.fetchone()
-        cur.execute("SELECT branch_id FROM attendance.devices WHERE organization_id=%s AND id=%s",(org,uid(device_id)))
+        cur.execute("SELECT branch_id,test_only FROM attendance.devices WHERE organization_id=%s AND id=%s",(org,uid(device_id)))
         device=cur.fetchone()
         if not employee or not employee["active"] or not device:
             raise ValueError("Unknown device or inactive employee")
         scope(m,employee["branch_id"])
         scope(m,device["branch_id"])
+        if verified_hr_id is not None:
+            if device["test_only"]: raise ValueError("Test device is not an attendance scanner")
+            cur.execute("""SELECT metadata->'hr_profile'->>'hr_staff_id' AS hr_staff_id FROM attendance.audit_logs
+                WHERE organization_id=%s AND entity_id=%s AND action='employee.roster_imported' ORDER BY id DESC LIMIT 1""",(org,uid(employee_id)))
+            hr=cur.fetchone()
+            if not hr or hr["hr_staff_id"]!=verified_hr_id: raise ValueError("Official HR identity changed or is unverified")
         cur.execute("""INSERT INTO attendance.device_employee_mappings
           (organization_id,device_id,employee_id,device_pin) VALUES (%s,%s,%s,%s)
           RETURNING device_id,employee_id,device_pin""",(org,uid(device_id),uid(employee_id),pin))
         row=cur.fetchone()
-        audit(cur,org,subject,"employee.map_pin","employee",employee_id)
+        if verified_hr_id is None:
+            audit(cur,org,subject,"employee.map_pin","employee",employee_id)
+        else:
+            cur.execute("""INSERT INTO attendance.audit_logs(organization_id,actor_subject,action,entity_type,entity_id,metadata)
+                VALUES (%s,%s,'employee.map_pin_verified','employee',%s,jsonb_build_object('hr_staff_id',%s::text,'device_id',%s::text,'pin',%s::text,'evidence_reference',%s::text))""",
+                (org,subject,uid(employee_id),verified_hr_id,uid(device_id),pin,evidence))
         return row
 
 def unresolved_pins(organization,subject,limit=100):
