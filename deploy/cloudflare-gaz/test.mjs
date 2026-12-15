@@ -199,6 +199,6 @@ const shiftCatalog={employees:[{id:"a",active:true,branch_id:"ho",group:"One"},{
 assert.equal(JSON.stringify(bulkMembers(shiftCatalog,"One","ho").map(x=>x.id)),JSON.stringify(["a"]));
 assert.equal(JSON.stringify(bulkMembers(shiftCatalog,"","").map(x=>x.id)),JSON.stringify(["a","b","d"]));
 assert.match(workspace,/preview_token:v.preview_token/);
-assert.match(workspace,/Working weekdays \(none selected by default\)/);
-assert.match(workspace,/if\(v.conflict\)/);
+assert.ok(workspace.includes("Working weekdays (none selected by default)"));
+assert.ok(workspace.includes("if(v.conflict)"));
 console.log("5 bulk shift scheduling checks passed");
