@@ -114,7 +114,7 @@ assert.equal(byId("linked").scanner_registration,undefined);
 assert.equal(scans[0].scanner_event,undefined);
 console.log("13 scanner registration presentation checks passed");
 
-const official=runInNewContext(presentation+"\n({officialMeta,rosterDirectoryRows,scannerRef,officialIdText,attendanceRosterStatus,hrIdText,hrProfileFields})");
+const official=runInNewContext(presentation+"\n({officialMeta,rosterDirectoryRows,scannerRef,officialIdText,attendanceRosterStatus,hrIdText,hrProfileFields,aaIdText})");
 const officialCatalog={employees:[{id:"a",active:true,employee_number:"30",full_name:"EXAMPLE PERSON"},{id:"b",active:false,employee_number:"PILOT-HO-9",full_name:"FORMER PERSON"},{id:"c",active:true,employee_number:"PILOT-AS-2",full_name:"CURRENT PERSON"}],official_roster:[{employee_id:"a",official_hr_id:"30"},{employee_id:"c",official_hr_id:null,job_title:"Tyre technician",declared_shift:"Day shift"}],scanner_links:[{employee_id:"a",serial_number:"CMSY220360001",device_pin:"16"},{employee_id:"c",serial_number:"3259150400923",device_pin:"2"}]};
 assert.equal(official.rosterDirectoryRows(officialCatalog).length,2);
 assert.equal(official.rosterDirectoryRows(officialCatalog,"archived").length,1);
@@ -141,8 +141,9 @@ assert.equal(official.rosterDirectoryRows(hrCatalog,"current","001")[0].id,"a");
 assert.equal(official.rosterDirectoryRows(hrCatalog,"current","EXAMPLE HR NAME")[0].id,"a");
 assert.equal(official.rosterDirectoryRows(hrCatalog,"current","Gulu Station")[0].id,"a");
 const hrFields=Object.fromEntries(official.hrProfileFields(hrCatalog.employees[0],hrCatalog));
-assert.equal(hrFields["HR Staff ID"],"001");
-assert.equal(hrFields["Original roster number"],"30");
+assert.equal(hrFields["GAZ HR Staff ID"],"001");
+assert.equal(hrFields["AutoMinds Staff ID"],"AA-001");
+assert.ok(!("Original roster number" in hrFields));
 assert.equal(hrFields["HR station"],"Gulu Station");
 assert.equal(hrFields["Email"],"test@example.invalid");
 assert.equal(hrFields["Phone"],"Not supplied");
@@ -150,7 +151,7 @@ assert.equal(Object.fromEntries(official.hrProfileFields(hrCatalog.employees[2],
 console.log("12 HR profile presentation checks passed");
 
 // Universal identity display: only verified employee links can resolve an HR ID.
-const universal=runInNewContext(presentation+"\n({linkedHrId,linkedRosterId,attendanceIdentityTerms,employeeChoiceLabel})");
+const universal=runInNewContext(presentation+"\n({linkedHrId,linkedRosterId,attendanceIdentityTerms,employeeChoiceLabel,linkedAaId})");
 const linkedRow={employee_id:"a",employee_number:"30",full_name:"EXAMPLE PERSON",serial_number:"CMSY220360001",device_pin:"16"};
 assert.equal(universal.linkedHrId(linkedRow,hrCatalog),"001");
 assert.equal(universal.linkedRosterId(linkedRow,hrCatalog),"30");
@@ -164,6 +165,14 @@ assert.equal(universal.linkedRosterId(unlinkedRow,hrCatalog),"—");
 assert.ok(!universal.attendanceIdentityTerms(unlinkedRow,hrCatalog).includes("001"));
 assert.equal(universal.linkedHrId({employee_id:"b"},hrCatalog),"Not supplied");
 assert.equal(universal.linkedHrId({employee_id:"missing"},hrCatalog),"—");
-assert.equal(universal.employeeChoiceLabel(hrCatalog.employees[0],hrCatalog),"HR 001 · EXAMPLE PERSON");
-assert.match(universal.employeeChoiceLabel(hrCatalog.employees[2],hrCatalog),/HR ID not supplied/);
+assert.equal(universal.employeeChoiceLabel(hrCatalog.employees[0],hrCatalog),"AA-001 · EXAMPLE PERSON");
+assert.match(universal.employeeChoiceLabel(hrCatalog.employees[2],hrCatalog),/HR ID pending/);
 console.log("13 universal HR identity checks passed");
+
+assert.equal(official.aaIdText(hrCatalog.employees[0],hrCatalog),"AA-001");
+assert.equal(official.rosterDirectoryRows(hrCatalog,"current","AA-001")[0].id,"a");
+assert.equal(universal.linkedAaId(linkedRow,hrCatalog),"AA-001");
+assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("AA-001"));
+assert.equal(universal.linkedAaId(unlinkedRow,hrCatalog),"—");
+assert.equal(official.aaIdText(hrCatalog.employees[2],hrCatalog),"HR ID pending");
+console.log("6 AA identifier checks passed");
