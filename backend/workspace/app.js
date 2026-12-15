@@ -174,6 +174,32 @@ function identityCsv(rows){
  const cell=v=>{let s=Array.isArray(v)?v.join("; "):String(v??"");if(/^[\s]*[=+@-]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
  return [cols.map(x=>cell(x[1])).concat(["Verified HR staff ID","Verified full name","Department","Employment status","PIN ownership dates","HR reviewer"].map(cell)).join(","),...rows.map(r=>cols.map(([k])=>cell(r[k])).concat(Array(6).fill('""')).join(","))].join("\r\n")+"\r\n";
 }
+function verifiedMappingPanel(c){
+ const p=panel("Verify and link scanner identity","Create a current mapping only. Confirm the employee and exact device PIN using an authorized GAZ scanner roster or administrator confirmation. Historical scans are not reassigned.");
+ p.id="verified-mapping";
+ const employees=c.employees.filter(e=>e.active&&officialMeta(e,c)?.hr_staff_id);
+ const devices=c.devices.filter(d=>d.enabled);
+ if(!employees.length||!devices.length){p.append(empty("An active HR-identified employee and enabled attendance scanner are required."));return p;}
+ const f=form([["employee_id","Employee","select",[["","Select employee"],...selections(employees,e=>employeeChoiceLabel(e,c))]],["hr_staff_id","Confirm exact HR Staff ID or AA ID","text"],["device_id","Scanner","select",[["","Select scanner"],...selections(devices,d=>scannerName(d.label))]],["pin","Exact scanner PIN (preserve leading zeros)","text"],["evidence_reference","GAZ verification reference (no biometric data)","text"]],async v=>{
+  if(!v.employee_id||!v.device_id)throw Error("Select an employee and scanner.");
+  const e=employees.find(x=>String(x.id)===v.employee_id);
+  const official=String(officialMeta(e,c)?.hr_staff_id||"");
+  const typed=v.hr_staff_id.trim().replace(/^AA-/i,"");
+  if(typed!==official)throw Error("HR Staff ID does not match the selected employee.");
+  if(v.evidence_reference.trim().length<8)throw Error("Provide a meaningful GAZ verification reference.");
+  const device=devices.find(x=>String(x.id)===v.device_id);
+  if(!confirm("Confirm current scanner PIN "+v.pin+" on "+scannerName(device.label)+" belongs to "+employeeChoiceLabel(e,c)+"? This will not rewrite historical attendance."))throw Error("Mapping not saved.");
+  await api("identity-review/link","POST",{...v,confirmed:true});
+ },"Save verified mapping");
+ p.append(f);return p;
+}
+function jumpToVerifiedMapping(employeeId){
+ const panel=document.getElementById("verified-mapping");
+ if(!panel)return;
+ const select=panel.querySelector('select[name="employee_id"]');
+ if(select)select.value=String(employeeId);
+ panel.scrollIntoView({behavior:"smooth",block:"start"});
+}
 function identityReviewView(raw,c){
  const rows=identityRows(raw,c).map(r=>({...r,aa_staff_id:linkedAaId(r,c)})),pending=rows.filter(r=>r.flags.length);
  const p=panel("Employee identity reconciliation","Review current scanner names against HR records. PINs are specific to each scanner; current names do not establish historical ownership.");
@@ -328,11 +354,11 @@ async function render(page,c){
    const members=c.employees.filter(e=>e.active),mapped=new Set((c.scanner_links||[]).map(x=>String(x.employee_id)));
    const outstanding=members.filter(e=>!mapped.has(String(e.id)));
    const identity=panel("Active HR identities","HR IDs and physical scanner registrations are independent. A verified HR ID does not prove a device PIN belongs to that employee.");
-   identity.append(metricCards([["Active HR IDs",members.filter(e=>officialMeta(e,c)?.hr_staff_id).length+"/"+members.length],["Scanner-linked employees",members.length-outstanding.length],["Scanner mapping pending",outstanding.length]]),table(outstanding,[["id","Staff ID",e=>aaIdText(e,c)],["full_name","Employee"],["branch_name","Assigned station"],["id","Registration",()=>"Awaiting verified scanner mapping"]]));add(identity);
+   identity.append(metricCards([["Active HR IDs",members.filter(e=>officialMeta(e,c)?.hr_staff_id).length+"/"+members.length],["Scanner-linked employees",members.length-outstanding.length],["Scanner mapping pending",outstanding.length]]),table(outstanding,[["id","Staff ID",e=>aaIdText(e,c)],["full_name","Employee"],["branch_name","Assigned station"],["id","Registration",e=>button("Verify and link",()=>jumpToVerifiedMapping(e.id))]]));add(identity);
    add(identityReviewView(await data("identity-review"),c));
    const rows=await data("exceptions");const p=panel("Attendance review centre","Resolve identity and punch direction before using these records for compliance.");p.append(table(rows,[["device","Device"],["device_pin","PIN"],["punches","Records"],["latest","Latest",r=>fmtDate(r.latest)]]));add(p);
    const detail=panel("Transaction review detail","Original scanner PINs and source codes remain available for investigation.");detail.append(N("p","Open Live attendance to select a reporting period. Raw codes are retained in the source database."),button("Review selected attendance period",async()=>{const raw=await data("attendance?"+params());detail.append(table(raw.filter(r=>eventStatus(r)!=="Recorded"),reviewCols))}));add(detail);
-   const m=panel("Link employee to device identity","Confirm the official employee and exact device PIN before creating a mapping. Does not silently rewrite historical events.");if(c.employees.some(x=>x.active)&&c.devices.length)m.append(form([["employee_id","Employee","select",selections(c.employees.filter(x=>x.active),x=>employeeChoiceLabel(x,c))],["device_id","Device","select",selections(c.devices,x=>scannerName(x.label))],["pin","Scanner PIN","text"]],v=>api("mappings","POST",v),"Link identity"));else m.append(empty("Register devices and employees before mapping identities."));add(m)
+   add(verifiedMappingPanel(c));
  }else if(page==="audit"){
    const p=panel("Access and security","Restricted to the verified AutoMinds Africa identity and GAZ membership.");p.append(N("p","Time zone: Africa/Kampala (EAT)"));add(p);const a=panel("Recent audit trail");a.append(table(await data("audit"),[["occurred_at","Date (EAT)",r=>fmtDate(r.occurred_at)],["action","Action"],["entity_type","Entity"],["entity_id","Reference"]]));add(a)
  }
