@@ -215,3 +215,9 @@ assert.equal((await run('/api/gaz/identity-review/link',{method:'POST',headers:{
 assert.equal((await run('/api/gaz/identity-review/link',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,200);
 assert.ok(workspace.includes('api("identity-review/link","POST"'));
 console.log("4 verified mapping workflow checks passed");
+
+assert.equal((await run('/api/gaz/hr-integration/status')).status,401);
+assert.equal((await run('/api/gaz/hr-integration/status',{headers:{Authorization:'Bearer test-token'}})).status,200);
+assert.equal((await run('/api/gaz/hr-integration/status',{method:'POST'})).status,405);
+assert.equal((await run('/api/gaz-integration/v1/attendance',{headers:{Authorization:'Bearer test-token'}})).status,404);
+console.log("4 HR integration proxy checks passed");
