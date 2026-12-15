@@ -70,6 +70,19 @@ def catalog(actor=Depends(gaz_subject)):
                 FROM attendance.audit_logs WHERE organization_id=%s AND action='device.roster_observed'
                 ORDER BY entity_id,id DESC""",(org,))
             result["observed_rosters"]=cur.fetchall()
+            # Current official roster metadata is recorded by the audited roster import.
+            # Keep archived employee identities and original scanner records available.
+            cur.execute("""SELECT DISTINCT ON (a.entity_id) a.entity_id AS employee_id,
+                a.metadata->>'official_hr_id' AS official_hr_id,
+                a.metadata->>'job_title' AS job_title,
+                a.metadata->>'declared_shift' AS declared_shift,
+                a.metadata->>'match_state' AS match_state,
+                a.metadata->>'effective_date' AS effective_date
+                FROM attendance.audit_logs a
+                JOIN attendance.employees e ON a.organization_id=e.organization_id AND a.entity_id=e.id::text
+                WHERE a.organization_id=%s AND a.action='employee.roster_imported'
+                ORDER BY a.entity_id,a.id DESC""",(org,))
+            result["official_roster"]=cur.fetchall()
             return result
     return safe(load)
 
