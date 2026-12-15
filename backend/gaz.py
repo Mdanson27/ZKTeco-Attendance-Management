@@ -79,6 +79,7 @@ def catalog(actor=Depends(gaz_subject)):
                 a.metadata->>'match_state' AS match_state,
                 a.metadata->>'effective_date' AS effective_date,
                 a.metadata->'hr_profile'->>'hr_staff_id' AS hr_staff_id,
+                'AA-' || NULLIF(a.metadata->'hr_profile'->>'hr_staff_id','') AS aa_staff_id,
                 a.metadata->'hr_profile'->>'hr_name' AS hr_name,
                 a.metadata->'hr_profile'->>'hr_department' AS hr_department,
                 a.metadata->'hr_profile'->>'hr_station' AS hr_station,
@@ -197,16 +198,43 @@ def period(start,end):
     b=datetime.combine(end+timedelta(days=1),time.min,TZ)
     return a,b
 
+def normalize_hr_staff_id(value):
+    # Keep identifiers as strings: 001 is not 1.
+    value = value.strip()
+    if value.upper().startswith("AA-"):
+        value = value[3:]
+    if not value or len(value)>64 or not value.isascii() or not value.isdigit():
+        raise HTTPException(400,"Supply the exact HR Staff ID or AA-prefixed identifier")
+    return value
+
+def resolve_hr_employee(actor,value):
+    hr_id=normalize_hr_staff_id(value)
+    rows=query(actor,"""WITH latest AS (
+        SELECT DISTINCT ON (entity_id) entity_id,metadata FROM attendance.audit_logs
+        WHERE organization_id=%s AND action='employee.roster_imported'
+        ORDER BY entity_id,id DESC)
+        SELECT e.id FROM latest a JOIN attendance.employees e ON e.id::text=a.entity_id
+        WHERE e.organization_id=attendance.current_organization()
+        AND a.metadata->'hr_profile'->>'hr_staff_id'=%s""",(hr_id,))
+    if not rows: raise HTTPException(404,"HR Staff ID not found")
+    if len(rows)!=1: raise HTTPException(409,"HR Staff ID requires reconciliation")
+    return rows[0]["id"]
+
 def raw_report_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     a,b=period(start,end)
     with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
         cur.execute("""SELECT r.id,r.occurred_at,r.device_pin,r.punch_code,r.verify_code,r.branch_id,b.name AS branch,d.label AS device,d.serial_number,
           e.id AS employee_id,e.full_name,e.employee_number,e.department_id,
+          h.hr_staff_id, 'AA-' || h.hr_staff_id AS aa_staff_id,
           COALESCE(p.interpretation,'unresolved') interpretation,COALESCE(p.processing_status,'pending') processing_status
           FROM attendance.raw_events r JOIN attendance.branches b ON (r.organization_id,r.branch_id)=(b.organization_id,b.id)
           JOIN attendance.devices d ON (r.organization_id,r.device_id)=(d.organization_id,d.id)
           LEFT JOIN attendance.processed_events p ON (r.organization_id,r.id)=(p.organization_id,p.raw_event_id)
           LEFT JOIN attendance.employees e ON (p.organization_id,p.employee_id)=(e.organization_id,e.id)
+          LEFT JOIN LATERAL (SELECT NULLIF(a.metadata->'hr_profile'->>'hr_staff_id','') AS hr_staff_id
+            FROM attendance.audit_logs a WHERE a.organization_id=e.organization_id
+            AND a.entity_id=e.id::text AND a.action='employee.roster_imported'
+            ORDER BY a.id DESC LIMIT 1) h ON true
           WHERE r.organization_id=%s AND r.source='device' AND NOT d.test_only
           AND r.occurred_at >= %s AND r.occurred_at < %s
           AND (%s::uuid IS NULL OR r.branch_id=%s) AND (%s::uuid IS NULL OR e.department_id=%s)
@@ -236,18 +264,27 @@ def report_data(actor,start,end,branch=None,department=None,employee=None,*,sess
     return [r for r in rows if start<=r["occurred_at"].astimezone(TZ).date()<=end and (branch is None or r["branch_id"]==branch)]
 
 @router.get("/attendance")
-def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,actor=Depends(gaz_subject)):
+def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,hr_staff_id:str|None=None,actor=Depends(gaz_subject)):
+    if employee is not None and hr_staff_id is not None:
+        raise HTTPException(400,"Choose one employee identifier")
+    if hr_staff_id is not None:
+        employee=safe(resolve_hr_employee,actor,hr_staff_id)
     return safe(report_data,actor,start,end,branch,department,employee)
 
 def roster_data(actor,start,end,branch=None,department=None,employee=None,*,session_factory=None):
     period(start,end)
     with (session_factory() if session_factory else device_session(GAZ_ORG,actor)) as (cur,org,m):
         cur.execute("""SELECT a.id,a.work_date,e.id employee_id,e.employee_number,e.full_name,b.name AS branch,
+          h.hr_staff_id,'AA-' || h.hr_staff_id AS aa_staff_id,
           d.name AS department,s.name AS shift,s.starts_at,s.ends_at,s.grace_minutes
           FROM attendance.shift_assignments a JOIN attendance.employees e ON (a.organization_id,a.employee_id)=(e.organization_id,e.id)
           JOIN attendance.shifts s ON (a.organization_id,a.shift_id)=(s.organization_id,s.id)
           JOIN attendance.branches b ON (e.organization_id,e.branch_id)=(b.organization_id,b.id)
           LEFT JOIN attendance.departments d ON (e.organization_id,e.department_id)=(d.organization_id,d.id)
+          LEFT JOIN LATERAL (SELECT NULLIF(al.metadata->'hr_profile'->>'hr_staff_id','') AS hr_staff_id
+            FROM attendance.audit_logs al WHERE al.organization_id=e.organization_id
+            AND al.entity_id=e.id::text AND al.action='employee.roster_imported'
+            ORDER BY al.id DESC LIMIT 1) h ON true
           WHERE a.organization_id=%s AND a.work_date BETWEEN %s AND %s
           AND (%s::uuid IS NULL OR e.branch_id=%s) AND (%s::uuid IS NULL OR e.department_id=%s)
           AND (%s::uuid IS NULL OR e.id=%s) ORDER BY a.work_date,e.full_name LIMIT 5001""",
@@ -416,6 +453,6 @@ def timesheets(start:date,end:date,branch:UUID|None=None,department:UUID|None=No
         for (eid,day),rs in groups.items():
             first,last=rs[0]["policy_first_in"],rs[0]["policy_last_out"]
             if not first:continue
-            rows.append({"employee_id":eid,"work_date":day,"full_name":rs[0]["full_name"],"employee_number":rs[0]["employee_number"],"shift":"Not rostered","first_in":first,"last_out":last,"elapsed_seconds":int((last-first).total_seconds()) if last else None,"worked_seconds":None,"late_seconds":None,"status":"observed" if last else "missing_checkout"})
+            rows.append({"employee_id":eid,"work_date":day,"full_name":rs[0]["full_name"],"employee_number":rs[0]["employee_number"],"hr_staff_id":rs[0].get("hr_staff_id"),"aa_staff_id":rs[0].get("aa_staff_id"),"shift":"Not rostered","first_in":first,"last_out":last,"elapsed_seconds":int((last-first).total_seconds()) if last else None,"worked_seconds":None,"late_seconds":None,"status":"observed" if last else "missing_checkout"})
         return sorted(rows,key=lambda r:(r["work_date"],r["full_name"]))
     return safe(load)
