@@ -211,6 +211,39 @@ async function downloadManagement(fmt,extra={}){
  const query=params(extra);if(extra.employee){query.delete("branch");query.delete("department")}const r=await api("monthly-report/preview/"+fmt+"?"+query),blob=await r.blob(),url=URL.createObjectURL(blob),a=N("a");a.href=url;a.download="GAZ-attendance-"+$("start").value+"-"+$("end").value+"."+fmt;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
 function reportButtons(kind,extra={}){const a=N("div",undefined,"actions");a.append(button("Download CSV",()=>download("csv",kind,extra)),button("Download PDF",()=>download("pdf",kind,extra),"primary"));return a}
+function bulkShiftMembers(c,group,branch){return c.employees.filter(e=>e.active&&(!group||officialMeta(e,c)?.declared_shift===group)&&(!branch||String(e.branch_id)===String(branch)));}
+function bulkShiftPanel(c){
+ const p=panel("Bulk shift scheduling","Select verified working days and a timed shift. Preview before saving. Existing schedules are never silently replaced.");
+ if(!c.shifts.length){p.append(empty("Create an HR-confirmed timed shift template first."));return p;}
+ const group=N("select"),branch=N("select"),shift=N("select"),start=N("input"),end=N("input"),members=N("div"),week=N("div",undefined,"actions"),result=N("div"),controls=N("div",undefined,"form");
+ option(group,"","All HR shift classifications");for(const v of [...new Set(c.employees.filter(e=>e.active).map(e=>officialMeta(e,c)?.declared_shift).filter(Boolean))].sort())option(group,v,v);
+ option(branch,"","All stations");for(const v of c.branches)option(branch,v.id,stationName(v.name));
+ option(shift,"","Select verified shift");for(const v of c.shifts)option(shift,v.id,v.name+" · "+v.starts_at+"–"+v.ends_at+" EAT");
+ start.type=end.type="date";start.value=end.value=iso(today);
+ for(const [name,input] of [["HR shift classification",group],["Station",branch],["Timed shift",shift],["First work date",start],["Last work date",end]]){const l=N("label",name);l.append(input);controls.append(l);}
+ const days=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((name,i)=>{const l=N("label",name),input=N("input");input.type="checkbox";input.value=String(i);l.prepend(input);week.append(l);return input;});
+ let checks=[],revision=0;
+ function invalidate(){revision++;result.replaceChildren();}
+ function refreshMembers(){invalidate();checks=[];const list=N("div",undefined,"bulk-shift-members");for(const e of bulkShiftMembers(c,group.value,branch.value)){const l=N("label"),input=N("input");input.type="checkbox";input.value=e.id;input.onchange=invalidate;l.append(input,N("span",employeeChoiceLabel(e,c)+" · "+stationName(e.branch_name)));list.append(l);checks.push(input);}
+ members.replaceChildren(N("p",checks.length+" eligible active employees. Select the actual employees scheduled to work."),button("Select all displayed",()=>{checks.forEach(x=>x.checked=true);invalidate();}),button("Clear selection",()=>{checks.forEach(x=>x.checked=false);invalidate();}),list);}
+ group.onchange=branch.onchange=refreshMembers;shift.onchange=start.onchange=end.onchange=invalidate;for(const d of days)d.onchange=invalidate;
+ const preview=button("Preview schedule",async()=>{
+  invalidate();const ticket=revision;
+  const payload={employee_ids:checks.filter(x=>x.checked).map(x=>x.value),shift_id:shift.value,start:start.value,end:end.value,weekdays:days.filter(x=>x.checked).map(x=>Number(x.value))};
+  if(!payload.employee_ids.length||!payload.shift_id||!payload.start||!payload.end||!payload.weekdays.length)throw Error("Select employees, a verified shift, dates and working days.");
+  const v=await (await api("assignments/bulk","POST",payload)).json();if(ticket!==revision)return;
+  const review=panel("Schedule preview",v.shift+" · "+v.starts_at+"–"+v.ends_at+" EAT · "+v.grace_minutes+" minute grace");
+  review.append(metricCards([["Employees",v.employees],["Work dates",v.work_dates],["New assignments",v.new],["Already scheduled",v.existing],["Conflicts",v.conflict]]),N("p","Dates: "+v.dates.join(", ")));
+  if(v.conflict)review.append(table(v.conflicts,[["employee_id","Employee",r=>{const e=c.employees.find(x=>String(x.id)===String(r.employee_id));return e?employeeChoiceLabel(e,c):"Unavailable";}],["work_date","Conflict date"]]),N("p","Resolve conflicting assignments before saving. Nothing has been changed."));
+  else if(v.new)review.append(button("Confirm and save "+v.new+" assignments",async()=>{
+   if(ticket!==revision)return;
+   if(!confirm("Confirm these are GAZ-approved working dates and hours for all "+v.employees+" selected employees?"))return;
+   const saved=await (await api("assignments/bulk","POST",{...payload,preview_token:v.preview_token})).json();await load(true);$("notice").textContent=saved.created+" shift assignments saved.";
+  },"primary"));else review.append(N("p","All selected assignments already exist. No changes required."));
+  result.replaceChildren(review);
+ },"primary");
+ p.append(controls,N("p","Working weekdays (none selected by default)"),week,members,preview,result);refreshMembers();return p;
+}
 function select(page){appState.page=page;appState.employee=null;appState.scope=null;appState.epoch++;window.scrollTo(0,0);for(const b of $("nav").children){b.classList.toggle("active",b.dataset.page===page);b.setAttribute("aria-current",b.dataset.page===page?"page":"false")}document.body.classList.remove("nav-open");$("content").replaceChildren();const p=pages.find(x=>x[0]===page);$("title").textContent=p[1];$("subtitle").textContent=p[3];$("crumb").textContent="GAZ / "+p[1].toUpperCase();$("filters").hidden=!["overview","attendance","analytics","reports","shifts","timesheets","stations","departments","compliance"].includes(page);load()}
 function profile(id){appState.page="employees";appState.employee=id;appState.epoch++;window.scrollTo(0,0);$("title").textContent="Employee profile";$("subtitle").textContent="Attendance history and assigned shifts";$("filters").hidden=false;load()}
 function scopeMembers(c,scope){return c.employees.filter(e=>e.active&&String(e[scope.kind==="station"?"branch_id":"department_id"])===String(scope.id));}
@@ -279,9 +312,9 @@ async function render(page,c){
  }else if(page==="shifts"){
    const declarations=(c.employees||[]).filter(e=>e.active&&officialMeta(e,c)?.declared_shift).map(e=>({...e,declared_shift:officialMeta(e,c).declared_shift}));
    const declared=panel("HR-declared shift roster","Shift labels supplied by HR; start/end times and working dates are not supplied. These are not timed attendance schedules.");declared.append(metricCards([["Active employees",c.employees.filter(e=>e.active).length],["Shift label supplied",declarations.length],["Without shift label",c.employees.filter(e=>e.active).length-declarations.length]]),table(declarations,[["aa_staff_id","Staff ID",r=>aaIdText(r,c)],["full_name","Employee"],["branch_name","Station"],["declared_shift","Declared shift"]]));add(declared);
-   const p=panel("Shift templates","Configure start/end times, grace periods and work dates only after GAZ confirms them.");p.append(table(c.shifts,[["name","Shift"],["starts_at","Start (EAT)"],["ends_at","End (EAT)"],["grace_minutes","Grace (minutes)"]]));p.append(form([["name","Shift name","text"],["starts_at","Start","time"],["ends_at","End","time"],["grace_minutes","Grace minutes","number",null,"10"]],v=>api("shifts","POST",{...v,grace_minutes:Number(v.grace_minutes)}),"Create shift"));add(p);
+   const p=panel("Shift templates","Configure start/end times, grace periods and work dates only after GAZ confirms them.");p.append(table(c.shifts,[["name","Shift"],["starts_at","Start (EAT)"],["ends_at","End (EAT)"],["grace_minutes","Grace (minutes)"]]));p.append(form([["name","Shift name","text"],["starts_at","Start","time"],["ends_at","End","time"],["grace_minutes","Grace minutes","number"]],v=>api("shifts","POST",{...v,grace_minutes:Number(v.grace_minutes)}),"Create shift"));add(p);
    const a=panel("Assign employee shift","One assignment per work date; overlapping overnight shifts are rejected.");if(c.employees.some(x=>x.active)&&c.shifts.length)a.append(form([["employee_id","Employee","select",selections(c.employees.filter(x=>x.active),x=>employeeChoiceLabel(x,c))],["shift_id","Shift","select",selections(c.shifts,x=>x.name)],["work_date","Work date","date",null,iso(today)]],v=>api("assignments","POST",v),"Assign shift"));else a.append(empty("Create employees and shift templates first."));add(a);
-   const roster=await data("roster?"+params());const r=panel("Shift roster");r.append(reportButtons("roster"),table(roster,rosterCols));add(r)
+   add(bulkShiftPanel(c));const roster=await data("roster?"+params());const r=panel("Shift roster");r.append(reportButtons("roster"),table(roster,rosterCols));add(r)
  }else if(page==="timesheets"){
    const rows=await data("timesheets?"+params());const p=panel("Daily attendance summaries","First scan is clock in; latest distinct scan is clock out. Historical records may include archived employees. Elapsed time includes breaks; missing scans are not proof of absence.");p.append(table(rows,sheetCols));add(p)
  }else if(page==="compliance"){
