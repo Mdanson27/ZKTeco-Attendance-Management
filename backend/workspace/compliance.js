@@ -4,17 +4,35 @@ function reviewActions(r,path,refresh){
   const a=N("div",undefined,"actions");
   for(const [status,label] of [["excused","Excuse"],["unexcused","Confirm unexcused"],["pending","Defer"]]){
     a.append(button(label,async()=>{
-      const reason=prompt(status==="unexcused"?"Record verification (scanner coverage, roster, leave and no valid excuse):":"Record reason / explanation:",r.reason||"");
+      const reason=prompt(status==="unexcused"?"Record verification (scanner coverage, roster, leave and no valid excuse):":status==="excused"?"Record the authorized leave, field assignment or other approved explanation and its reference:":"Record reason / explanation:",r.reason||"");
       if(!reason?.trim())return;
       await api(path+r.assignment_id+"/"+r.kind,"POST",{status,reason});await refresh();
     }));
   }
   return a;
 }
+function complianceScopeRows(rows,c,start,end,branch,department){
+ const members=new Map(c.employees.map(e=>[String(e.id),e]));
+ return rows.filter(r=>{const e=members.get(String(r.employee_id));return r.work_date>=start&&r.work_date<=end&&(!branch||String(e?.branch_id)===branch)&&(!department||String(e?.department_id)===department);});
+}
+const diagnosticLabels={observed_late_arrival:"Observed late arrival",possible_early_departure:"Possible early departure",missing_clock_out:"Missing clock-out",no_linked_punches:"No linked punches",punch_review:"Punch review needed"};
+async function complianceDiagnostics(c){
+ const p=panel("Attendance diagnostics","Selected date range, station and department. Observations need verification; they are not confirmed misconduct.");
+ try{
+  const v=await data("compliance/diagnostics?"+params());
+  p.append(metricCards([["Active staff",v.active_employees],["Staff with dated assignments",v.employees_with_assignments],["Scheduled assignments",v.assignments],["Ended assignments",v.ended_assignments]]));
+  if(!v.assignments)p.append(N("div","No dated shifts in this scope. Attendance compliance cannot be assessed.","readiness-note"));
+  const coverage=panel("Scheduling coverage","These employees have no assignment in the selected period; this does not imply absence.");
+  coverage.append(table(v.employees_without_assignments,[["id","Staff ID",e=>aaIdText(e,c)],["full_name","Employee"],["branch","Station",r=>stationName(r.branch)],["department","Department"]]));p.append(coverage);
+  p.append(metricCards(Object.entries(diagnosticLabels).map(([key,label])=>[label,v.counts[key],"Review only"])));
+  p.append(N("p",v.notice),table(v.observations,[["aa_staff_id","Staff ID",r=>linkedAaId(r,c)],["full_name","Employee"],["work_date","Date"],["branch","Station",r=>stationName(r.branch)],["department","Department"],["shift","Shift"],["first_in","First scan",r=>fmtDate(r.first_in)],["last_out","Last scan",r=>fmtDate(r.last_out)],["flags","Observations",r=>r.flags.map(k=>diagnosticLabels[k]||k).join("; ")]]),button("Print diagnostics",()=>window.print()));
+ }catch(e){p.append(N("p","Diagnostics unavailable: "+e.message));}
+ return p;
+}
 async function complianceView(c){
   const v=await data("compliance"),f=document.createDocumentFragment();
   const active=c.employees.filter(e=>e.active),contactCount=active.filter(e=>officialMeta(e,c)?.hr_email).length;
-  const readiness=panel("Compliance readiness","Required inputs for reliable late-arrival and absence decisions.");readiness.append(metricCards([["Active employees",active.length],["HR email contacts",contactCount+"/"+active.length],["Timed shift templates",c.shifts.length],["HOD access grants",v.hods.length]]),N("p",c.shifts.length?"Confirm dated shift assignments, leave records and scanner coverage before reviewing incidents.":"No confirmed shift start/end times are configured. Automatic lateness and absence decisions are blocked."),button("Configure verified shifts",()=>select("shifts")),button("Print compliance review",()=>window.print()));f.append(readiness);
+  const readiness=panel("Compliance readiness","Required inputs for reliable late-arrival and absence decisions.");readiness.append(metricCards([["Active employees",active.length],["HR email contacts",contactCount+"/"+active.length],["Timed shift templates",c.shifts.length],["HOD access grants",v.hods.length]]),N("p",c.shifts.length?"Confirm dated shift assignments, leave records and scanner coverage before reviewing incidents.":"No confirmed shift start/end times are configured. Automatic lateness and absence decisions are blocked."),button("Configure verified shifts",()=>select("shifts")),button("Print compliance review",()=>window.print()));f.append(readiness);f.append(await complianceDiagnostics(c));
   const notices=panel("Action centre","Live HR reminders. Employee notices are never sent by the scheduled scan.");
   try{
     const a=await data("compliance/notifications");paintComplianceBadge(a);
@@ -39,9 +57,9 @@ async function complianceView(c){
   f.append(metricCards([["Pending reviews",v.incidents.filter(r=>r.status==="pending").length,"Verify attendance before counting"],["Warnings ready",v.queue.length,"Awaiting HR approval"],["Approved",v.warnings.filter(r=>r.status==="approved").length,"Awaiting dispatch"],["SMTP accepted",v.warnings.filter(r=>r.status==="sent").length,"Not proof of inbox delivery"]]));
   if(!c.employees.some(e=>e.active)||!c.shifts.length)f.append(N("div","Compliance is not ready: HR-confirmed active staff and assigned shifts are required. Zero warnings does not establish full attendance.","readiness-note"));const policy=panel("Compliance policy","Separate monthly counters: "+v.thresholds.late+" late arrivals / "+v.thresholds.absence+" absences. Only reviewed unexcused incidents count.");
   policy.append(N("p","Refresh detects candidates for the selected date range across all stations and departments. Missing punches are not proof of absence."),button("Refresh attendance exceptions",async()=>{await api("compliance/refresh","POST",{start:$("start").value,end:$("end").value});await load()},"primary"),N("p",v.smtp_enabled?"Dispatch enabled; confirm each approved warning.":"Email dispatch disabled. Approvals are saved but no email will be sent."));f.append(policy);
-  const review=panel("Departmental review","Review candidate dates and record explanations; original device records are preserved.");
+  const review=panel("Departmental review","Filtered by selected dates, station and department. Confirm leave and scanner coverage before making a decision; original device records are preserved.");
   review.id="compliance-review";
-  review.append(table(v.incidents,[["employee_id","Staff ID",r=>linkedAaId(r,c)],["full_name","Employee"],["department","Department"],["work_date","Date"],["kind","Type"],["evidence","Evidence"],["status","Status"],["reason","Explanation"],["assignment_id","Review",r=>reviewActions(r,"compliance/review/",()=>load())]]));f.append(review);
+  const scopedIncidents=complianceScopeRows(v.incidents,c,$("start").value,$("end").value,$("branch").value,$("department").value);review.append(N("p",scopedIncidents.length+" incidents in this scope."),table(scopedIncidents,[["employee_id","Staff ID",r=>linkedAaId(r,c)],["full_name","Employee"],["department","Department"],["work_date","Date"],["kind","Type"],["evidence","Evidence"],["status","Status"],["reason","Explanation"],["assignment_id","Review",r=>reviewActions(r,"compliance/review/",()=>load())]]));f.append(review);
   const q=panel("Warning approval centre","Review dates and recipients before authorizing. Approval does not send email.");
   q.id="compliance-queue";
   q.append(table(v.queue,[["employee_id","Staff ID",r=>linkedAaId(r,c)],["full_name","Employee"],["department","Department"],["kind","Type"],["dates","Dates",r=>r.dates.join(", ")],["recipient","Recipient"],["employee_id","Action",r=>button("Preview & approve",async()=>{

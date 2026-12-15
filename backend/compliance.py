@@ -156,6 +156,51 @@ def overview(actor=Depends(gaz_subject)):
             return {"incidents":rows,"queue":groups(rows,contacts(cur,org)),"warnings":warnings,"hods":grants,"thresholds":{"late":threshold("late"),"absence":threshold("absence")},"smtp_enabled":os.getenv("GAZ_EMAIL_ENABLED")=="true"}
     return safe(run)
 
+def diagnostic_flags(row,now):
+    """Observation only; never convert incomplete scan evidence to misconduct."""
+    _,end=shift_window(row["work_date"],row["starts_at"],row["ends_at"],"Africa/Kampala")
+    if now<end: return []
+    flags=[]
+    if row.get("late_seconds",0) and row["late_seconds"]>0: flags.append("observed_late_arrival")
+    if row.get("early_departure_seconds",0) and row["early_departure_seconds"]>0: flags.append("possible_early_departure")
+    if row.get("checkout_missing"): flags.append("missing_clock_out")
+    if row.get("status") in ("coverage_unverified","absent"): flags.append("no_linked_punches")
+    if row.get("status")=="review" and not row.get("checkout_missing"): flags.append("punch_review")
+    return flags
+
+@router.get("/diagnostics")
+def diagnostics(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,actor=Depends(gaz_subject)):
+    if not 0<=(end-start).days<=90: raise HTTPException(400,"Select up to 91 days")
+    def run():
+        with hr(actor) as (cur,org):
+            cur.execute("""SELECT e.id,e.full_name,b.name AS branch,d.name AS department
+                FROM attendance.employees e JOIN attendance.branches b ON (e.organization_id,e.branch_id)=(b.organization_id,b.id)
+                LEFT JOIN attendance.departments d ON (e.organization_id,e.department_id)=(d.organization_id,d.id)
+                WHERE e.organization_id=%s AND e.active
+                AND (%s::uuid IS NULL OR e.branch_id=%s) AND (%s::uuid IS NULL OR e.department_id=%s)
+                ORDER BY e.full_name""",(org,branch,branch,department,department))
+            employees=cur.fetchall()
+            ids={str(e["id"]) for e in employees}
+            rows=timesheet_data(actor,start,end,branch,department,session_factory=lambda:nullcontext((cur,org,{})))
+            rows=[r for r in rows if str(r["employee_id"]) in ids]
+            now=datetime.now(timezone.utc)
+            covered={str(r["employee_id"]) for r in rows}
+            missing=[e for e in employees if str(e["id"]) not in covered]
+            counts={k:0 for k in ("observed_late_arrival","possible_early_departure","missing_clock_out","no_linked_punches","punch_review")}
+            items=[]
+            completed=0
+            for row in rows:
+                _,shift_end=shift_window(row["work_date"],row["starts_at"],row["ends_at"],"Africa/Kampala")
+                if shift_end<=now: completed+=1
+                flags=diagnostic_flags(row,now)
+                if not flags: continue
+                for flag in flags: counts[flag]+=1
+                items.append({k:row.get(k) for k in ("employee_id","aa_staff_id","full_name","branch","department","work_date","shift","starts_at","ends_at","first_in","last_out","late_seconds","early_departure_seconds","status")} | {"flags":flags})
+            return {"active_employees":len(employees),"employees_with_assignments":len(covered),"employees_without_assignments":missing,
+                "assignments":len(rows),"ended_assignments":completed,"counts":counts,"observations":items,
+                "notice":"Current active membership. Counts are observations, not disciplinary findings or verified absences. Leave, coverage and roster accuracy require HR review."}
+    return safe(run)
+
 @router.get("/hod")
 def hod_list(user=Depends(identity)):
     def run():

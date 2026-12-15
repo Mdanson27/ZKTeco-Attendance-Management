@@ -202,3 +202,10 @@ assert.match(workspace,/preview_token:v.preview_token/);
 assert.ok(workspace.includes("Working weekdays (none selected by default)"));
 assert.ok(workspace.includes("if(v.conflict)"));
 console.log("5 bulk shift scheduling checks passed");
+
+assert.equal((await run('/api/gaz/compliance/diagnostics')).status,401);
+assert.equal((await run('/api/gaz/compliance/diagnostics',{headers:{Authorization:'Bearer test-token'}})).status,200);
+assert.equal((await run('/api/gaz/compliance/diagnostics',{method:'POST'})).status,405);
+assert.equal((await run('/api/gaz/assignments/bulk')).status,405);
+assert.equal((await run('/api/gaz/assignments/bulk',{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:'{}'})).status,200);
+console.log("5 compliance and scheduling proxy checks passed");
