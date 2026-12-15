@@ -170,3 +170,6 @@ app.include_router(onboarding_router)
 
 from .monthly_delivery import router as monthly_report_router
 app.include_router(monthly_report_router)
+from .hr_integration import router as hr_integration_router, admin_router as hr_integration_admin_router
+app.include_router(hr_integration_router)
+app.include_router(hr_integration_admin_router)
