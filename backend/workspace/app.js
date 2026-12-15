@@ -360,6 +360,9 @@ async function render(page,c){
    const detail=panel("Transaction review detail","Original scanner PINs and source codes remain available for investigation.");detail.append(N("p","Open Live attendance to select a reporting period. Raw codes are retained in the source database."),button("Review selected attendance period",async()=>{const raw=await data("attendance?"+params());detail.append(table(raw.filter(r=>eventStatus(r)!=="Recorded"),reviewCols))}));add(detail);
    add(verifiedMappingPanel(c));
  }else if(page==="audit"){
+   const integration=panel("GAZ HR integration","Proposed v1 interface. External connectivity requires GAZ's approved API contract and authorized service credentials.");
+   try{const v=await data("hr-integration/status");integration.append(metricCards([["Configuration",v.configuration_ready?"Configured":"Disabled or incomplete"],["External connection",v.connection_verified?"Verified":"Not verified"],["Received changes (latest 100)",v.staged_changes.length]]),N("p",v.notice),table(v.staged_changes.map(x=>({...x.metadata,received_at:x.occurred_at})),[["hr_staff_id","GAZ HR ID"],["kind","Change type"],["status","Reported status"],["effective_date","Effective date"],["end_date","End date"],["received_at","Received",r=>fmtDate(r.received_at)]]));}catch(e){integration.append(N("p","Integration status unavailable: "+e.message));}add(integration);
+
    const p=panel("Access and security","Restricted to the verified AutoMinds Africa identity and GAZ membership.");p.append(N("p","Time zone: Africa/Kampala (EAT)"));add(p);const a=panel("Recent audit trail");a.append(table(await data("audit"),[["occurred_at","Date (EAT)",r=>fmtDate(r.occurred_at)],["action","Action"],["entity_type","Entity"],["entity_id","Reference"]]));add(a)
  }
  return fragment
