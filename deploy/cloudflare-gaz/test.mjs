@@ -148,3 +148,22 @@ assert.equal(hrFields["Email"],"test@example.invalid");
 assert.equal(hrFields["Phone"],"Not supplied");
 assert.equal(Object.fromEntries(official.hrProfileFields(hrCatalog.employees[2],hrCatalog))["Email"],"Not supplied");
 console.log("12 HR profile presentation checks passed");
+
+// Universal identity display: only verified employee links can resolve an HR ID.
+const universal=runInNewContext(presentation+"\n({linkedHrId,linkedRosterId,attendanceIdentityTerms,employeeChoiceLabel})");
+const linkedRow={employee_id:"a",employee_number:"30",full_name:"EXAMPLE PERSON",serial_number:"CMSY220360001",device_pin:"16"};
+assert.equal(universal.linkedHrId(linkedRow,hrCatalog),"001");
+assert.equal(universal.linkedRosterId(linkedRow,hrCatalog),"30");
+assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("001"));
+assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("30"));
+assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("HO-16"));
+assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("EXAMPLE HR NAME"));
+const unlinkedRow={serial_number:"CMSY220360001",device_pin:"16",scanner_registration:{id:"HO-16",name:"EXAMPLE PERSON"}};
+assert.equal(universal.linkedHrId(unlinkedRow,hrCatalog),"—");
+assert.equal(universal.linkedRosterId(unlinkedRow,hrCatalog),"—");
+assert.ok(!universal.attendanceIdentityTerms(unlinkedRow,hrCatalog).includes("001"));
+assert.equal(universal.linkedHrId({employee_id:"b"},hrCatalog),"Not supplied");
+assert.equal(universal.linkedHrId({employee_id:"missing"},hrCatalog),"—");
+assert.equal(universal.employeeChoiceLabel(hrCatalog.employees[0],hrCatalog),"HR 001 · EXAMPLE PERSON");
+assert.match(universal.employeeChoiceLabel(hrCatalog.employees[2],hrCatalog),/HR ID not supplied/);
+console.log("13 universal HR identity checks passed");
