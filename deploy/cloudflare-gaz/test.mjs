@@ -191,3 +191,14 @@ assert.doesNotMatch(workspace,/page==="overview"\|\|page==="analytics"/);
 assert.match(workspace,/function pieChart/);
 assert.match(workspace,/Members without linked scans/);
 console.log("9 operational report and dashboard checks passed");
+
+// Explicit selection must never include archived employees or the wrong group.
+const bulkCode=workspace.slice(workspace.indexOf("function bulkShiftMembers("),workspace.indexOf("function bulkShiftPanel("));
+const bulkMembers=runInNewContext(bulkCode+"\nbulkShiftMembers",{officialMeta:e=>({declared_shift:e.group})});
+const shiftCatalog={employees:[{id:"a",active:true,branch_id:"ho",group:"One"},{id:"b",active:true,branch_id:"sr",group:"One"},{id:"c",active:false,branch_id:"ho",group:"One"},{id:"d",active:true,branch_id:"ho",group:"Two"}]};
+assert.equal(JSON.stringify(bulkMembers(shiftCatalog,"One","ho").map(x=>x.id)),JSON.stringify(["a"]));
+assert.equal(JSON.stringify(bulkMembers(shiftCatalog,"","").map(x=>x.id)),JSON.stringify(["a","b","d"]));
+assert.match(workspace,/preview_token:v.preview_token/);
+assert.ok(workspace.includes("Working weekdays (none selected by default)"));
+assert.ok(workspace.includes("if(v.conflict)"));
+console.log("5 bulk shift scheduling checks passed");
