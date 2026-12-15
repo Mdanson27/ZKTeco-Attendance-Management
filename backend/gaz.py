@@ -410,6 +410,17 @@ def analytics(start:date,end:date,branch:UUID|None=None,department:UUID|None=Non
 def audit(actor=Depends(gaz_subject)):
     return safe(query,actor,"SELECT occurred_at,action,entity_type,entity_id FROM attendance.audit_logs WHERE organization_id=%s ORDER BY occurred_at DESC LIMIT 200")
 
+class VerifiedPinMapping(PinMapping):
+    hr_staff_id: str=Field(min_length=1,max_length=64)
+    evidence_reference: str=Field(min_length=8,max_length=500)
+    confirmed: bool
+
+@router.post("/identity-review/link")
+def verified_mapping(body:VerifiedPinMapping,actor=Depends(gaz_subject)):
+    if not body.confirmed:
+        raise HTTPException(400,"Confirm current scanner ownership with HR before linking")
+    return safe(map_pin,GAZ_ORG,actor,body.employee_id,body.device_id,body.pin,normalize_hr_staff_id(body.hr_staff_id),body.evidence_reference)
+
 @router.get("/identity-review")
 def identity_review(actor=Depends(gaz_subject)):
     """Read-only PIN inventory. Current mappings are not historical proof."""
