@@ -263,8 +263,22 @@ def report_data(actor,start,end,branch=None,department=None,employee=None,*,sess
             r["interpretation"]="unresolved"
     return [r for r in rows if start<=r["occurred_at"].astimezone(TZ).date()<=end and (branch is None or r["branch_id"]==branch)]
 
+def member_scope_data(actor,start,end,branch=None,department=None):
+    # Membership is the current operational assignment, not the scanner location.
+    if (branch is None)==(department is None):
+        raise HTTPException(400,"Select exactly one station or department")
+    staff=query(actor,"""SELECT id FROM attendance.employees WHERE organization_id=%s AND active
+        AND (%s::uuid IS NULL OR branch_id=%s) AND (%s::uuid IS NULL OR department_id=%s)""",
+        (branch,branch,department,department))
+    ids={str(r["id"]) for r in staff}
+    if not ids: return []
+    return [r for r in report_data(actor,start,end,None,None,None) if str(r.get("employee_id")) in ids]
+
 @router.get("/attendance")
-def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,hr_staff_id:str|None=None,actor=Depends(gaz_subject)):
+def attendance(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,hr_staff_id:str|None=None,member_scope:bool=False,actor=Depends(gaz_subject)):
+    if member_scope:
+        if employee is not None or hr_staff_id is not None: raise HTTPException(400,"Choose one report scope")
+        return safe(member_scope_data,actor,start,end,branch,department)
     if employee is not None and hr_staff_id is not None:
         raise HTTPException(400,"Choose one employee identifier")
     if hr_staff_id is not None:
@@ -300,18 +314,24 @@ def roster(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,e
 def analytics_data(actor,start,end,branch=None,department=None,employee=None):
     rows=report_data(actor,start,end,branch,department,employee)
     # Raw observations are not a measure of scheduled attendance or verified presence.
-    days=defaultdict(int); stations=defaultdict(int); methods=defaultdict(int); hours=defaultdict(int); staff=set()
+    days=defaultdict(int); stations=defaultdict(int); methods=defaultdict(int); hours=defaultdict(int); staff=set(); events=defaultdict(int); devices=defaultdict(int); identities=defaultdict(int); weekdays=defaultdict(int); daily_staff=defaultdict(set)
     for row in rows:
         stamp=row["occurred_at"].astimezone(TZ)
         days[stamp.date().isoformat()]+=1
         hours[f"{stamp.hour:02d}:00"]+=1
         stations[row["branch"]]+=1
         methods[str(row["verify_code"])]+=1
-        if row["employee_id"]: staff.add(str(row["employee_id"]))
+        events[row["interpretation"]]+=1
+        devices[row["device"]]+=1
+        weekdays[stamp.strftime("%A")]+=1
+        identities["Linked" if row["employee_id"] else "Unlinked"]+=1
+        if row["employee_id"]:
+            staff.add(str(row["employee_id"]))
+            daily_staff[stamp.date().isoformat()].add(str(row["employee_id"]))
     roster=roster_data(actor,start,end,branch,department,employee)
     return {"punches":len(rows),"identified_employees":len(staff),"unresolved":sum(r["interpretation"]=="unresolved" for r in rows),
             "scheduled_assignments":len(roster),"by_day":dict(sorted(days.items())),"by_station":dict(stations),"by_hour":dict(sorted(hours.items())),
-            "by_verification":dict(methods),"attendance_rate":None,"notice":"Attendance rates, absences and approved hours require confirmed shift policies, identity reconciliation and verified data coverage."}
+            "by_verification":dict(methods),"by_event":dict(events),"by_device":dict(devices),"by_identity":dict(identities),"by_weekday":{d:weekdays[d] for d in ("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")},"by_day_staff":{d:len(daily_staff[d]) for d in sorted(days)},"attendance_rate":None,"notice":"Attendance rates, absences and approved hours require confirmed shift policies, identity reconciliation and verified data coverage."}
 
 @router.get("/analytics")
 def analytics(start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,actor=Depends(gaz_subject)):
@@ -366,14 +386,18 @@ def exceptions(actor=Depends(gaz_subject)):
        GROUP BY d.label,r.device_pin ORDER BY latest DESC LIMIT 500""")
 
 @router.get("/reports/{fmt}")
-def export(fmt:str,start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,kind:str="punches",actor=Depends(gaz_subject)):
+def export(fmt:str,start:date,end:date,branch:UUID|None=None,department:UUID|None=None,employee:UUID|None=None,kind:str="punches",member_scope:bool=False,actor=Depends(gaz_subject)):
     if fmt not in ("csv","pdf") or kind not in ("punches","roster"):
         raise HTTPException(400,"Unsupported report")
-    rows=safe(report_data if kind=="punches" else roster_data,actor,start,end,branch,department,employee)
-    if kind=="punches":
-        cols=[("occurred_at","Time (EAT)"),("employee_number","Staff no."),("full_name","Employee"),("branch","Station"),("device","Device"),("interpretation","Punch"),("processing_status","Status")]
+    if member_scope:
+        if employee is not None or kind!="punches": raise HTTPException(400,"Member scope supports attendance transactions only")
+        rows=safe(member_scope_data,actor,start,end,branch,department)
     else:
-        cols=[("work_date","Date"),("employee_number","Staff no."),("full_name","Employee"),("branch","Station"),("department","Department"),("shift","Shift"),("starts_at","Start"),("ends_at","End")]
+        rows=safe(report_data if kind=="punches" else roster_data,actor,start,end,branch,department,employee)
+    if kind=="punches":
+        cols=[("occurred_at","Time (EAT)"),("aa_staff_id","Staff ID"),("full_name","Employee"),("branch","Station"),("device","Device"),("device_pin","Scanner PIN"),("interpretation","Punch"),("processing_status","Status")]
+    else:
+        cols=[("work_date","Date"),("aa_staff_id","Staff ID"),("full_name","Employee"),("branch","Station"),("department","Department"),("shift","Shift"),("starts_at","Start"),("ends_at","End")]
     def cell(row,key):
         value=row.get(key)
         if isinstance(value,datetime): return value.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
