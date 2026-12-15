@@ -104,10 +104,18 @@ class Department(BaseModel):
     name: str=Field(min_length=1,max_length=120)
 
 class Employee(BaseModel):
-    employee_number: str=Field(min_length=1,max_length=64)
+    hr_staff_id: str=Field(min_length=1,max_length=64)
     full_name: str=Field(min_length=1,max_length=200)
-    branch_id: UUID
-    department_id: UUID|None=None
+    station_code: str=Field(min_length=1,max_length=32)
+    department: str=Field(min_length=1,max_length=120)
+    designation: str=Field(min_length=1,max_length=120)
+    hr_shift: str=Field(min_length=1,max_length=120)
+    work_email: str=Field(default="",max_length=254)
+    scanner_serial: str=Field(default="",max_length=120)
+    scanner_pin: str=Field(default="",max_length=64)
+    scanner_evidence: str=Field(default="",max_length=500)
+    verified_emails: bool=False
+    verified_scanners: bool=False
 
 class Shift(BaseModel):
     name: str=Field(min_length=1,max_length=120)
@@ -159,7 +167,14 @@ def department_add(body:Department,actor=Depends(gaz_subject)):
 
 @router.post("/employees")
 def employee_add(body:Employee,actor=Depends(gaz_subject)):
-    return safe(register_employee,GAZ_ORG,actor,body.employee_number,body.full_name,body.branch_id,body.department_id)
+    # Same validated transaction as CSV onboarding, including duplicate HR ID checks.
+    from .onboarding import HEADERS, Batch, process
+    stream=io.StringIO(newline="")
+    writer=csv.DictWriter(stream,fieldnames=HEADERS)
+    writer.writeheader()
+    writer.writerow({key:getattr(body,key) for key in HEADERS})
+    batch=Batch(csv_text=stream.getvalue(),verified_emails=body.verified_emails,verified_scanners=body.verified_scanners)
+    return safe(process,batch,actor,True)
 
 @router.patch("/employees/{employee_id}")
 def employee_active(employee_id:UUID,body:Active,actor=Depends(gaz_subject)):
