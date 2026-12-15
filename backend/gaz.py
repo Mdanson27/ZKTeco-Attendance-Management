@@ -77,11 +77,20 @@ def catalog(actor=Depends(gaz_subject)):
                 a.metadata->>'job_title' AS job_title,
                 a.metadata->>'declared_shift' AS declared_shift,
                 a.metadata->>'match_state' AS match_state,
-                a.metadata->>'effective_date' AS effective_date
+                a.metadata->>'effective_date' AS effective_date,
+                a.metadata->'hr_profile'->>'hr_staff_id' AS hr_staff_id,
+                a.metadata->'hr_profile'->>'hr_name' AS hr_name,
+                a.metadata->'hr_profile'->>'hr_department' AS hr_department,
+                a.metadata->'hr_profile'->>'hr_station' AS hr_station,
+                CASE WHEN %s THEN COALESCE(c.email,a.metadata->'hr_profile'->>'email') END AS hr_email,
+                CASE WHEN %s THEN a.metadata->'hr_profile'->>'username' END AS hr_username,
+                CASE WHEN %s THEN a.metadata->'hr_profile'->>'phone' END AS hr_phone,
+                CASE WHEN %s THEN a.metadata->'hr_profile'->>'gender' END AS hr_gender
                 FROM attendance.audit_logs a
                 JOIN attendance.employees e ON a.organization_id=e.organization_id AND a.entity_id=e.id::text
+                LEFT JOIN attendance.compliance_contacts c ON (c.organization_id,c.employee_id)=(e.organization_id,e.id)
                 WHERE a.organization_id=%s AND a.action='employee.roster_imported'
-                ORDER BY a.entity_id,a.id DESC""",(org,))
+                ORDER BY a.entity_id,a.id DESC""",(m["role"] in ("owner","hr_admin"),)*4+(org,))
             result["official_roster"]=cur.fetchall()
             return result
     return safe(load)
