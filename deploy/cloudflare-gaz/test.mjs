@@ -114,7 +114,7 @@ assert.equal(byId("linked").scanner_registration,undefined);
 assert.equal(scans[0].scanner_event,undefined);
 console.log("13 scanner registration presentation checks passed");
 
-const official=runInNewContext(presentation+"\n({officialMeta,rosterDirectoryRows,scannerRef,officialIdText,attendanceRosterStatus})");
+const official=runInNewContext(presentation+"\n({officialMeta,rosterDirectoryRows,scannerRef,officialIdText,attendanceRosterStatus,hrIdText,hrProfileFields})");
 const officialCatalog={employees:[{id:"a",active:true,employee_number:"30",full_name:"EXAMPLE PERSON"},{id:"b",active:false,employee_number:"PILOT-HO-9",full_name:"FORMER PERSON"},{id:"c",active:true,employee_number:"PILOT-AS-2",full_name:"CURRENT PERSON"}],official_roster:[{employee_id:"a",official_hr_id:"30"},{employee_id:"c",official_hr_id:null,job_title:"Tyre technician",declared_shift:"Day shift"}],scanner_links:[{employee_id:"a",serial_number:"CMSY220360001",device_pin:"16"},{employee_id:"c",serial_number:"3259150400923",device_pin:"2"}]};
 assert.equal(official.rosterDirectoryRows(officialCatalog).length,2);
 assert.equal(official.rosterDirectoryRows(officialCatalog,"archived").length,1);
@@ -131,3 +131,20 @@ assert.equal(official.attendanceRosterStatus({device_pin:"16"},officialCatalog),
 assert.equal(official.officialMeta(officialCatalog.employees[2],officialCatalog).declared_shift,"Day shift");
 assert.equal(official.officialMeta(officialCatalog.employees[1],officialCatalog),null);
 console.log("14 official workforce checks passed");
+
+// Synthetic profile: actual HR ID is independent of roster number, scanner PIN and internal ID.
+const hrCatalog={...officialCatalog,official_roster:[{employee_id:"a",official_hr_id:"30",hr_staff_id:"001",hr_name:"EXAMPLE HR NAME",hr_department:"Audit",hr_station:"Gulu Station",hr_email:"test@example.invalid",job_title:"Auditor",declared_shift:"Station Shift 1"},{employee_id:"c",official_hr_id:null}]};
+assert.equal(official.hrIdText(hrCatalog.employees[0],hrCatalog),"001");
+assert.equal(official.officialIdText(hrCatalog.employees[0],hrCatalog),"30");
+assert.equal(official.hrIdText(hrCatalog.employees[2],hrCatalog),"Not supplied");
+assert.equal(official.rosterDirectoryRows(hrCatalog,"current","001")[0].id,"a");
+assert.equal(official.rosterDirectoryRows(hrCatalog,"current","EXAMPLE HR NAME")[0].id,"a");
+assert.equal(official.rosterDirectoryRows(hrCatalog,"current","Gulu Station")[0].id,"a");
+const hrFields=Object.fromEntries(official.hrProfileFields(hrCatalog.employees[0],hrCatalog));
+assert.equal(hrFields["HR Staff ID"],"001");
+assert.equal(hrFields["Original roster number"],"30");
+assert.equal(hrFields["HR station"],"Gulu Station");
+assert.equal(hrFields["Email"],"test@example.invalid");
+assert.equal(hrFields["Phone"],"Not supplied");
+assert.equal(Object.fromEntries(official.hrProfileFields(hrCatalog.employees[2],hrCatalog))["Email"],"Not supplied");
+console.log("12 HR profile presentation checks passed");
