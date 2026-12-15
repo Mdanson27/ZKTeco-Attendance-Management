@@ -54,9 +54,11 @@ class ReportRows(list):
         self.unlinked=Counter()
 
 def collect(cur,org,start,end,branch=None,department=None,employee=None):
-    cur.execute("""SELECT e.id,e.employee_number,e.full_name,e.active,b.name AS branch,d.name AS department
+    cur.execute("""SELECT e.id,e.employee_number,e.full_name,e.active,b.name AS branch,d.name AS department,
+       h.hr_staff_id
        FROM attendance.employees e JOIN attendance.branches b ON (e.organization_id,e.branch_id)=(b.organization_id,b.id)
        LEFT JOIN attendance.departments d ON (e.organization_id,e.department_id)=(d.organization_id,d.id)
+       LEFT JOIN LATERAL (SELECT NULLIF(al.metadata->'hr_profile'->>'hr_staff_id','') AS hr_staff_id FROM attendance.audit_logs al WHERE al.organization_id=e.organization_id AND al.entity_id=e.id::text AND al.action='employee.roster_imported' ORDER BY al.id DESC LIMIT 1) h ON true
        WHERE e.organization_id=%s AND (%s::uuid IS NULL OR e.branch_id=%s) AND (%s::uuid IS NULL OR e.department_id=%s) AND (%s::uuid IS NULL OR e.id=%s) ORDER BY e.employee_number,e.id""",(org,branch,branch,department,department,employee,employee))
     staff=cur.fetchall()
     if len(staff)>2000:raise ValueError("Monthly report exceeds 2000 employees")
@@ -94,7 +96,7 @@ def collect(cur,org,start,end,branch=None,department=None,employee=None):
             worked=sum(s["worked_seconds"] for s in ss if s.get("worked_seconds") is not None)
             known=bool(ss) and all(s.get("worked_seconds") is not None for s in ss)
             late=sum(s.get("late_seconds") or 0 for s in ss)
-            rows.append(dict(employee_id=str(e["id"]),staff_number=display_staff(e["employee_number"]),employee_name=display_name(e["full_name"]),
+            rows.append(dict(employee_id=str(e["id"]),staff_number=("AA-"+e["hr_staff_id"]) if e.get("hr_staff_id") else "HR ID pending",employee_name=display_name(e["full_name"]),
               station=display_station(e["branch"]),department=e["department"] or "Unassigned",date=day,scheduled=bool(ss),
               shift_start=joined("starts_at",lambda t:t.strftime("%H:%M")),shift_end=joined("ends_at",lambda t:t.strftime("%H:%M")),
               time_in=joined("first_in",clock) if ss else clock(first),time_out=joined("last_out",clock) if ss else clock(last),worked_minutes=worked//60 if known else None,

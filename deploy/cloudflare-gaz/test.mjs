@@ -176,3 +176,18 @@ assert.ok(universal.attendanceIdentityTerms(linkedRow,hrCatalog).includes("AA-00
 assert.equal(universal.linkedAaId(unlinkedRow,hrCatalog),"—");
 assert.equal(official.aaIdText(hrCatalog.employees[2],hrCatalog),"HR ID pending");
 console.log("6 AA identifier checks passed");
+
+// Dedicated scope uses current active membership, never a scanner location or unrelated filters.
+const scopeCode=workspace.slice(workspace.indexOf("function scopeMembers("),workspace.indexOf("function scopeParams("));
+const scopedMembers=runInNewContext(scopeCode+"\nscopeMembers");
+const scopeCatalog={employees:[{id:"a",active:true,branch_id:"ho",department_id:"audit"},{id:"b",active:true,branch_id:"sr",department_id:"audit"},{id:"c",active:false,branch_id:"ho",department_id:"audit"},{id:"d",active:true,branch_id:"ho",department_id:"credit"}]};
+assert.equal(JSON.stringify(scopedMembers(scopeCatalog,{kind:"station",id:"ho"}).map(x=>x.id)),JSON.stringify(["a","d"]));
+assert.equal(JSON.stringify(scopedMembers(scopeCatalog,{kind:"department",id:"audit"}).map(x=>x.id)),JSON.stringify(["a","b"]));
+assert.match(workspace,/openScope\(is\?"station":"department",r\)/);
+assert.match(workspace,/member_scope:"true"/);
+assert.match(workspace,/else if\(page==="overview"\)/);
+assert.match(workspace,/else if\(page==="analytics"\)/);
+assert.doesNotMatch(workspace,/page==="overview"\|\|page==="analytics"/);
+assert.match(workspace,/function pieChart/);
+assert.match(workspace,/Members without linked scans/);
+console.log("9 operational report and dashboard checks passed");
