@@ -1,5 +1,5 @@
 """Authenticated GAZ HR workspace; all data scoped to one organization."""
-import csv, io, os
+import csv, io, os, hashlib, json
 from datetime import date, datetime, time, timedelta, timezone
 from collections import defaultdict
 from uuid import UUID
@@ -120,6 +120,14 @@ class Assignment(BaseModel):
     shift_id: UUID
     work_date: date
 
+class BulkAssignment(BaseModel):
+    employee_ids: list[UUID]=Field(min_length=1,max_length=200)
+    shift_id: UUID
+    start: date
+    end: date
+    weekdays: list[int]=Field(min_length=1,max_length=7)
+    preview_token: str|None=Field(default=None,max_length=64)
+
 class PinMapping(BaseModel):
     employee_id: UUID
     device_id: UUID
@@ -189,6 +197,67 @@ def assign(body:Assignment,actor=Depends(gaz_subject)):
             row=cur.fetchone()
             cur.execute("INSERT INTO attendance.audit_logs(organization_id,actor_subject,action,entity_type,entity_id) VALUES (%s,%s,'shift.assign','shift_assignment',%s)",(org,actor,str(row["id"])))
             return row
+    return safe(run)
+
+def bulk_work_dates(start,end,weekdays):
+    if end<start or (end-start).days>92:
+        raise HTTPException(400,"Select a schedule of at most 93 days")
+    if not weekdays or any(d not in range(7) for d in weekdays) or len(set(weekdays))!=len(weekdays):
+        raise HTTPException(400,"Select distinct weekdays (Monday=0 through Sunday=6)")
+    dates=[start+timedelta(days=i) for i in range((end-start).days+1) if (start+timedelta(days=i)).weekday() in weekdays]
+    if not dates: raise HTTPException(400,"No work dates match the selected weekdays")
+    return dates
+
+def bulk_assignment_status(day,shift_id,shift,existing):
+    start,end=shift_window(day,shift["starts_at"],shift["ends_at"],"Africa/Kampala")
+    exact=False
+    for old in existing:
+        if abs((old["work_date"]-day).days)>1: continue
+        if old["work_date"]==day:
+            if str(old["shift_id"])==str(shift_id): exact=True
+            else: return "conflict"
+        else:
+            a,b=shift_window(old["work_date"],old["starts_at"],old["ends_at"],"Africa/Kampala")
+            if a<end and start<b: return "conflict"
+    return "existing" if exact else "new"
+
+@router.post("/assignments/bulk")
+def bulk_assign(body:BulkAssignment,actor=Depends(gaz_subject)):
+    dates=bulk_work_dates(body.start,body.end,body.weekdays)
+    ids=sorted(set(body.employee_ids))
+    if len(ids)!=len(body.employee_ids):
+        raise HTTPException(400,"Duplicate employee selections")
+    if len(ids)*len(dates)>10000:
+        raise HTTPException(400,"Select at most 10000 employee work dates at a time")
+    def run():
+        with device_session(GAZ_ORG,actor,write=True) as (cur,org,m):
+            if m["branch_id"] is not None: raise PermissionError()
+            # Same lock order as individual assignment; a preview does not insert records.
+            cur.execute("SELECT id FROM attendance.employees WHERE organization_id=%s AND id=ANY(%s::uuid[]) AND active ORDER BY id FOR UPDATE",(org,ids))
+            if len(cur.fetchall())!=len(ids): raise HTTPException(400,"All selected employees must be active and belong to this organization")
+            cur.execute("SELECT id,name,starts_at,ends_at,grace_minutes FROM attendance.shifts WHERE organization_id=%s AND id=%s FOR SHARE",(org,body.shift_id))
+            shift=cur.fetchone()
+            if not shift: raise HTTPException(400,"Shift template not found")
+            cur.execute("""SELECT a.employee_id,a.work_date,a.shift_id,s.starts_at,s.ends_at
+                FROM attendance.shift_assignments a JOIN attendance.shifts s ON (a.organization_id,a.shift_id)=(s.organization_id,s.id)
+                WHERE a.organization_id=%s AND a.employee_id=ANY(%s::uuid[]) AND a.work_date BETWEEN %s AND %s""",
+                (org,ids,dates[0]-timedelta(days=1),dates[-1]+timedelta(days=1)))
+            prior=defaultdict(list)
+            for row in cur.fetchall(): prior[str(row["employee_id"])].append(row)
+            plan=[(str(e),day.isoformat(),bulk_assignment_status(day,body.shift_id,shift,prior[str(e)])) for e in ids for day in dates]
+            counts={status:sum(p[2]==status for p in plan) for status in ("new","existing","conflict")}
+            token=hashlib.sha256(json.dumps([str(body.shift_id),str(shift["starts_at"]),str(shift["ends_at"]),shift["grace_minutes"],plan],separators=(",",":")).encode()).hexdigest()
+            result={"employees":len(ids),"work_dates":len(dates),"dates":[d.isoformat() for d in dates],"shift":shift["name"],"starts_at":str(shift["starts_at"]),"ends_at":str(shift["ends_at"]),"grace_minutes":shift["grace_minutes"],**counts,"conflicts":[{"employee_id":e,"work_date":d} for e,d,s in plan if s=="conflict"],"preview_token":token,"created":0}
+            if body.preview_token is None: return result
+            if body.preview_token!=token: raise HTTPException(409,"Schedule changed; preview again")
+            if counts["conflict"]: raise HTTPException(409,"Conflicting shifts must be resolved before saving")
+            new_rows=[(org,e,body.shift_id,date.fromisoformat(d)) for e,d,s in plan if s=="new"]
+            for args in new_rows:
+                cur.execute("INSERT INTO attendance.shift_assignments(organization_id,employee_id,shift_id,work_date) VALUES (%s,%s,%s,%s) RETURNING id",args)
+                row=cur.fetchone()
+                cur.execute("INSERT INTO attendance.audit_logs(organization_id,actor_subject,action,entity_type,entity_id) VALUES (%s,%s,'shift.assign','shift_assignment',%s)",(org,actor,str(row["id"])))
+            result["created"]=len(new_rows)
+            return result
     return safe(run)
 
 def period(start,end):
