@@ -15,7 +15,7 @@ export default {async fetch(request,env){
  if(STATIC.has(p)&&["GET","HEAD"].includes(method)){const res=await env.ASSETS.fetch(request);const h=secure(res.headers);if(res.ok){if(p.endsWith(".js"))h.set("Content-Type","application/javascript; charset=utf-8");else if(p.endsWith(".css"))h.set("Content-Type","text/css; charset=utf-8");else if(p.endsWith(".html")||p.endsWith("/")||p==="/workspace/hod")h.set("Content-Type","text/html; charset=utf-8")}return new Response(res.body,{status:res.status,headers:h})}
  const identityGet=p==="/api/gaz/identity-review";
  if(identityGet&&method!=="GET")return error(405,"Method not allowed");
- const complianceGet=COMPLIANCE_GET.test(p)||p==="/api/gaz/compliance/diagnostics",compliancePost=COMPLIANCE_POST.test(p)||ONBOARDING_POST.test(p)||p==="/api/gaz/assignments/bulk";
+ const complianceGet=COMPLIANCE_GET.test(p)||p==="/api/gaz/compliance/diagnostics",compliancePost=COMPLIANCE_POST.test(p)||ONBOARDING_POST.test(p)||p==="/api/gaz/assignments/bulk"||p==="/api/gaz/identity-review/link";
  const monthlyGet=MONTHLY_GET.test(p);
  if(monthlyGet&&method!=="GET"&&!(p===MONTHLY_SETTINGS&&method==="POST"))return error(405,"Method not allowed");
  if(!API.test(p)&&!complianceGet&&!compliancePost&&!monthlyGet&&!identityGet)return error(404,"Not found");
